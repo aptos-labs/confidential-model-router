@@ -43,6 +43,15 @@ var acceptedMrSeams = [][]byte{
 	{0xed, 0xdf, 0xa0, 0xc1, 0x75, 0x0b, 0x39, 0xba, 0x6c, 0x9b, 0x03, 0x9c, 0x57, 0x9a, 0x50, 0x39, 0xba, 0xea, 0x30, 0x7f, 0x82, 0x90, 0xfc, 0x5e, 0x36, 0x36, 0xd7, 0x0e, 0x60, 0x01, 0x74, 0x9d, 0xc9, 0x5a, 0x36, 0x8b, 0x9d, 0x8a, 0x9c, 0x50, 0xc8, 0x4d, 0x1c, 0x22, 0xb5, 0x64, 0x2d, 0x3c},
 }
 
+// minTcbEvaluationDataNumber is the lowest edition of Intel's TCB Info and QE
+// Identity that the router accepts from a backend. The backend chooses which
+// Intel-signed collateral the router replays, and an older edition can rate a
+// platform as up to date that a later edition does not. All production
+// backends served edition 20 on 2026-11-30. Raise this number in the release
+// after Intel publishes a new edition and every backend serves it. A number
+// above what a backend serves makes the router refuse that backend.
+const minTcbEvaluationDataNumber = 20
+
 var intelQeVendorID = []byte{0x93, 0x9a, 0x72, 0x33, 0xf7, 0x9c, 0x4c, 0xa9, 0x94, 0x0a, 0x0d, 0xb3, 0x95, 0x7f, 0x06, 0x07}
 
 // verifyCapturedTdxPolicy checks the key-bearing v2 quote and the v3 quote
@@ -306,6 +315,10 @@ func (c capturedCollateral) Get(rawURL string) (map[string][]string, []byte, err
 // with a decoder that also matches a member whose name differs only in case.
 // An extra member such as "TCBINFO" would replace the signed values with
 // unsigned ones. Member names are compared exactly, and each may occur once.
+//
+// The signed member must also carry a tcbEvaluationDataNumber of at least
+// minTcbEvaluationDataNumber. The library verifies Intel's signature over the
+// same bytes afterwards, so the number that is checked here is the signed one.
 func checkSignedCollateralBody(path string, body []byte) error {
 	var signed string
 	switch {
@@ -326,6 +339,7 @@ func checkSignedCollateralBody(path string, body []byte) error {
 		return fmt.Errorf("%s response is not a JSON object", signed)
 	}
 	seen := map[string]bool{}
+	var signedValue json.RawMessage
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -347,6 +361,9 @@ func checkSignedCollateralBody(path string, body []byte) error {
 		if err := decoder.Decode(&value); err != nil {
 			return fmt.Errorf("parsing %s response member %.64q: %w", signed, name, err)
 		}
+		if name == signed {
+			signedValue = value
+		}
 	}
 	if _, err := decoder.Token(); err != nil {
 		return fmt.Errorf("parsing %s response: %w", signed, err)
@@ -356,6 +373,18 @@ func checkSignedCollateralBody(path string, body []byte) error {
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%s response has data after the JSON object", signed)
+	}
+	var edition struct {
+		Number *int `json:"tcbEvaluationDataNumber"`
+	}
+	if err := json.Unmarshal(signedValue, &edition); err != nil {
+		return fmt.Errorf("parsing %s: %w", signed, err)
+	}
+	if edition.Number == nil {
+		return fmt.Errorf("%s has no tcbEvaluationDataNumber", signed)
+	}
+	if *edition.Number < minTcbEvaluationDataNumber {
+		return fmt.Errorf("%s has tcbEvaluationDataNumber %d, below the minimum %d", signed, *edition.Number, minTcbEvaluationDataNumber)
 	}
 	return nil
 }

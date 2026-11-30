@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -156,9 +157,15 @@ func TestSignedCollateralBodyShape(t *testing.T) {
 	cases := []struct {
 		name, path, body, want string
 	}{
-		{"tcb info", tcbPath, `{"tcbInfo":{"version":3},"signature":"ab"}`, ""},
-		{"qe identity", qePath, `{"enclaveIdentity":{"version":2},"signature":"ab"}`, ""},
-		{"members in the other order", tcbPath, `{"signature":"ab","tcbInfo":{}}`, ""},
+		{"tcb info", tcbPath, `{"tcbInfo":{"version":3,"tcbEvaluationDataNumber":20},"signature":"ab"}`, ""},
+		{"qe identity", qePath, `{"enclaveIdentity":{"version":2,"tcbEvaluationDataNumber":20},"signature":"ab"}`, ""},
+		{"members in the other order", tcbPath, `{"signature":"ab","tcbInfo":{"tcbEvaluationDataNumber":20}}`, ""},
+		{"newer edition", tcbPath, `{"tcbInfo":{"tcbEvaluationDataNumber":21},"signature":"ab"}`, ""},
+		{"older edition of the tcb info", tcbPath, `{"tcbInfo":{"tcbEvaluationDataNumber":19},"signature":"ab"}`, "below the minimum"},
+		{"older edition of the qe identity", qePath, `{"enclaveIdentity":{"tcbEvaluationDataNumber":17},"signature":"ab"}`, "below the minimum"},
+		{"no edition", tcbPath, `{"tcbInfo":{"version":3},"signature":"ab"}`, "no tcbEvaluationDataNumber"},
+		{"edition is text", tcbPath, `{"tcbInfo":{"tcbEvaluationDataNumber":"20"},"signature":"ab"}`, "parsing"},
+		{"signed member is not an object", tcbPath, `{"tcbInfo":[20],"signature":"ab"}`, "parsing"},
 		{"crl is not checked", "/sgx/certification/v4/pckcrl", "\x30\x82", ""},
 		{"case variant of the signed member", tcbPath, `{"tcbInfo":{},"signature":"ab","TCBINFO":{"version":3}}`, "unexpected member"},
 		{"case variant before the signed member", tcbPath, `{"TcbInfo":{},"tcbInfo":{},"signature":"ab"}`, "unexpected member"},
@@ -194,6 +201,26 @@ func TestSignedCollateralBodyShape(t *testing.T) {
 				t.Fatalf("the error carries %d bytes of backend text", len(err.Error()))
 			}
 		})
+	}
+}
+
+// The backend chooses which captured Intel response answers the library. A
+// response of an older edition must be refused, whatever its URL says.
+func TestCapturedCollateralRefusesOlderEdition(t *testing.T) {
+	response := func(url string, number int) capturedResponse {
+		body := fmt.Sprintf(`{"tcbInfo":{"version":3,"tcbEvaluationDataNumber":%d},"signature":"ab"}`, number)
+		return capturedResponse{URL: url, Body: base64.StdEncoding.EncodeToString([]byte(body))}
+	}
+	const requested = "https://api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=90c06f000000"
+	older := capturedCollateral{responses: []capturedResponse{
+		response(requested+"&update=early&tcbEvaluationDataNumber=17", minTcbEvaluationDataNumber-3),
+	}}
+	if _, _, err := older.Get(requested); err == nil || !strings.Contains(err.Error(), "below the minimum") {
+		t.Fatalf("an older edition answered the request: %v", err)
+	}
+	current := capturedCollateral{responses: []capturedResponse{response(requested+"&update=standard", minTcbEvaluationDataNumber)}}
+	if _, body, err := current.Get(requested); err != nil || len(body) == 0 {
+		t.Fatalf("the current edition was refused: %v", err)
 	}
 }
 
