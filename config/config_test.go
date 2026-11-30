@@ -307,12 +307,13 @@ func TestReleasePins(t *testing.T) {
 
 func TestReleaseMeasurements(t *testing.T) {
 	const digest = "47b4d1472a067966473ecdc0b79d3d92ffb2b9f19b81e92f37171cb961372252"
+	mrtd, rtmr0 := strings.Repeat("c3", 48), strings.Repeat("d4", 48)
 	rtmr1, rtmr2 := strings.Repeat("a1", 48), strings.Repeat("b2", 48)
 	model := func(measurements string) string {
 		return "models:\n  glm:\n    repo: aptos-labs/example\n    releases: [v0.0.18@" + digest + ", v0.0.19@" + digest + "]\n" + measurements
 	}
 	entry := func(release, first, second string) string {
-		return "      " + release + ": {rtmr1: " + first + ", rtmr2: " + second + "}\n"
+		return "      " + release + ": {mrtd: " + mrtd + ", rtmr0: " + rtmr0 + ", rtmr1: " + first + ", rtmr2: " + second + "}\n"
 	}
 	both := "    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2) + entry("v0.0.19@"+digest, rtmr2, rtmr1)
 
@@ -325,8 +326,8 @@ func TestReleaseMeasurements(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []ReleasePin{
-		{Tag: "v0.0.18", Digest: digest, RTMR1: rtmr1, RTMR2: rtmr2},
-		{Tag: "v0.0.19", Digest: digest, RTMR1: rtmr2, RTMR2: rtmr1},
+		{Tag: "v0.0.18", Digest: digest, MRTD: mrtd, RTMR0: rtmr0, RTMR1: rtmr1, RTMR2: rtmr2},
+		{Tag: "v0.0.19", Digest: digest, MRTD: mrtd, RTMR0: rtmr0, RTMR1: rtmr2, RTMR2: rtmr1},
 	}
 	if len(pins) != 2 || pins[0] != want[0] || pins[1] != want[1] {
 		t.Fatalf("pins = %+v", pins)
@@ -355,7 +356,11 @@ func TestReleaseMeasurements(t *testing.T) {
 		"uppercase register":         entry("v0.0.18@"+digest, strings.ToUpper(rtmr1), rtmr2),
 		"short register":             entry("v0.0.18@"+digest, rtmr1[:64], rtmr2),
 		"long register":              entry("v0.0.18@"+digest, rtmr1, rtmr2+"00"),
-		"missing rtmr2":              "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + "}\n",
+		"missing rtmr2":              "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + "}\n",
+		"missing mrtd":               "      v0.0.18@" + digest + ": {rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"missing rtmr0":              "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"short mrtd":                 "      v0.0.18@" + digest + ": {mrtd: " + mrtd[:64] + ", rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"uppercase rtmr0":            "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr0: " + strings.ToUpper(rtmr0) + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
 		"empty entry":                "      v0.0.18@" + digest + ": {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {

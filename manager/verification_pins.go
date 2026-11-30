@@ -141,6 +141,24 @@ func requirePinnedMeasurement(source *legacyattestation.Measurement, pin config.
 	return nil
 }
 
+// requirePinnedPlatform checks MRTD and RTMR0 of a verified guest against the
+// image. The hardware-measurements catalog also lists these values, and its
+// pin fixes the signer and the artifact that the catalog statement names. It
+// does not fix the values that the statement carries, so the image fixes
+// them.
+func requirePinnedPlatform(guest *legacyattestation.Measurement, pin config.ReleasePin) error {
+	if guest == nil || guest.Type != legacyattestation.TdxGuestV2 || len(guest.Registers) != 5 {
+		return errors.New("the guest measurement is not a TDX measurement")
+	}
+	if pin.MRTD == "" || pin.RTMR0 == "" {
+		return errors.New("the release has no pinned MRTD and RTMR0")
+	}
+	if guest.Registers[0] != pin.MRTD || guest.Registers[1] != pin.RTMR0 {
+		return errors.New("MRTD and RTMR0 are not the pinned values")
+	}
+	return nil
+}
+
 func findReleasePin(pins []config.ReleasePin, tag, digest string) (config.ReleasePin, bool) {
 	for _, pin := range pins {
 		if pin.Tag == tag && pin.Digest == digest {

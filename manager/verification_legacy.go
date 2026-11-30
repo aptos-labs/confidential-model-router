@@ -215,6 +215,9 @@ func (r *releaseVerifier) verifyWithin(ctx context.Context, host, repo string) (
 	if _, err := legacyattestation.VerifyHardware(hardware, verified.Measurement); err != nil {
 		return nil, fmt.Errorf("verifying hardware measurements: %w", err)
 	}
+	if err := requirePinnedPlatform(verified.Measurement, pin); err != nil {
+		return nil, fmt.Errorf("guest of %s@%s: %w", repo, pin.Tag, err)
+	}
 
 	now := r.now()
 	material := []document.CryptoMaterialItem{

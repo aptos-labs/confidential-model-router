@@ -75,22 +75,49 @@ func TestLiveBackendMatchesPinnedRelease(t *testing.T) {
 	}
 }
 
-// TestPublishedStatementsMatchImagePins verifies the published statement of
-// each pinned release against the image's measurement entry. It needs no host
-// that runs the release, so it also checks a release that is pinned before a
-// host moves to it. It reads GitHub's public attestation API and the Sigstore
-// trust root. Run it before a router release:
+// TestPublishedStatementsMatchImagePins verifies the image's measurement
+// entries against the published statements: RTMR1 and RTMR2 against the
+// statement of each pinned release, and MRTD and RTMR0 against the entries of
+// the pinned hardware-measurements catalog. It needs no host that runs the
+// release, so it also checks a release that is pinned before a host moves to
+// it. It reads GitHub's public attestation API and the Sigstore trust root.
+// Run it before a router release:
 //
 //	APTOS_RELEASE_ATTESTATION=1 go test ./manager -run TestPublishedStatementsMatchImagePins -v
 func TestPublishedStatementsMatchImagePins(t *testing.T) {
 	if os.Getenv("APTOS_RELEASE_ATTESTATION") == "" {
 		t.Skip("set APTOS_RELEASE_ATTESTATION=1 to read the published release attestations")
 	}
-	_, repos, _ := imagePins(t)
+	_, repos, hardware := imagePins(t)
 	verifier := newReleaseVerifier()
+	// Every pinned catalog release must give the same entries, or a pair
+	// could come from one of them only.
+	type platform struct{ mrtd, rtmr0 string }
+	catalog := make(map[platform]string)
+	for _, pin := range hardware {
+		for _, bundle := range publishedBundles(t, hardwareMeasurementsRepo, pin.Digest) {
+			entries, err := verifier.verifySigstoreHardware(bundle, hardwareMeasurementsRepo, pin.Tag, pin.Digest)
+			if err != nil {
+				t.Logf("a published catalog statement does not verify for %s: %v", pin.Tag, err)
+				continue
+			}
+			for _, entry := range entries {
+				catalog[platform{entry.MRTD, entry.RTMR0}] = entry.ID
+			}
+		}
+	}
+	if len(catalog) == 0 {
+		t.Fatal("no published statement of the pinned hardware-measurements catalog verifies")
+	}
 	for repo, pins := range repos {
 		for _, pin := range pins {
 			t.Run(repo+"@"+pin.Tag, func(t *testing.T) {
+				entry, listed := catalog[platform{pin.MRTD, pin.RTMR0}]
+				if !listed {
+					t.Errorf("the pinned MRTD and RTMR0 are no entry of the pinned catalog")
+				} else {
+					t.Logf("MRTD and RTMR0 are catalog entry %s", entry)
+				}
 				matched := 0
 				for _, bundle := range publishedBundles(t, repo, pin.Digest) {
 					source, err := verifier.verifySigstoreCode(bundle, repo, pin.Tag, pin.Digest)

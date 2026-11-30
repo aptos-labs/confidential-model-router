@@ -6,27 +6,34 @@ import (
 )
 
 // ReleasePin is one approved build: the git tag and the sha256 digest of the
-// attested artifact. A model release also has the measurements that its signed
-// statement must carry. A router release is required to change any value.
+// attested artifact. A model release also has the measurements of its guest.
+// A router release is required to change any value.
 type ReleasePin struct {
 	Tag    string
 	Digest string
-	// RTMR1 and RTMR2 are empty in a hardware-measurements pin.
+	// The four registers are empty in a hardware-measurements pin.
+	MRTD  string
+	RTMR0 string
 	RTMR1 string
 	RTMR2 string
 }
 
-// ReleaseMeasurement holds the two TDX runtime registers of a release
-// statement, as lowercase hex.
+// ReleaseMeasurement holds the registers of a guest of one release, as
+// lowercase hex. MRTD and RTMR0 come from the firmware and the VM shape, and
+// the hardware-measurements catalog lists them. RTMR1 and RTMR2 come from the
+// release, and its signed statement carries them.
 type ReleaseMeasurement struct {
+	MRTD  string `yaml:"mrtd"`
+	RTMR0 string `yaml:"rtmr0"`
 	RTMR1 string `yaml:"rtmr1"`
 	RTMR2 string `yaml:"rtmr2"`
 }
 
 // ParseModelPins returns the release pins of a model with their measurements.
-// A signed release statement names the artifact digest and carries the
-// measurements. The digest pin covers the first and the measurement entry
-// covers the second, so each release must have a measurement entry.
+// A signed statement names an artifact digest and carries measurements. This
+// holds for a release statement and for the hardware-measurements catalog.
+// The digest pin covers the first and the measurement entry covers the second,
+// so each release must have a measurement entry.
 func ParseModelPins(model Model) ([]ReleasePin, error) {
 	pins, err := ParseReleasePins(model.Releases)
 	if err != nil {
@@ -41,6 +48,7 @@ func ParseModelPins(model Model) ([]ReleasePin, error) {
 		if !ok {
 			return nil, fmt.Errorf("release %s has no pinned measurements", key)
 		}
+		pins[i].MRTD, pins[i].RTMR0 = measurement.MRTD, measurement.RTMR0
 		pins[i].RTMR1, pins[i].RTMR2 = measurement.RTMR1, measurement.RTMR2
 	}
 	return pins, nil
@@ -61,14 +69,16 @@ func validateMeasurements(releases []string, measurements map[string]ReleaseMeas
 			}
 			return fmt.Errorf("measurements name %q, which is not a listed release", shown)
 		}
-		if !validHex(measurement.RTMR1, registerHexLength) || !validHex(measurement.RTMR2, registerHexLength) {
-			return fmt.Errorf("measurements of %s: rtmr1 and rtmr2 must each be %d lowercase hex characters", key, registerHexLength)
+		for _, register := range []string{measurement.MRTD, measurement.RTMR0, measurement.RTMR1, measurement.RTMR2} {
+			if !validHex(register, registerHexLength) {
+				return fmt.Errorf("measurements of %s: mrtd, rtmr0, rtmr1 and rtmr2 must each be %d lowercase hex characters", key, registerHexLength)
+			}
 		}
 	}
 	return nil
 }
 
-// registerHexLength is the length of a TDX runtime register (SHA-384) in hex.
+// registerHexLength is the length of a TDX measurement register (SHA-384) in hex.
 const registerHexLength = 96
 
 func ParseReleasePins(values []string) ([]ReleasePin, error) {

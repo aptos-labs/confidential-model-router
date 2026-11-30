@@ -52,6 +52,16 @@ type legacyFixture struct {
 	omitHardware  bool
 }
 
+// legacyTestPin is a release pin with the measurements of the fixture guest.
+func legacyTestPin(tag, digest string) config.ReleasePin {
+	return config.ReleasePin{Tag: tag, Digest: digest, MRTD: legacyTestMRTD, RTMR0: legacyTestRTMR0, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}
+}
+
+// legacyTestEntry is the YAML measurement entry for legacyTestPin.
+func legacyTestEntry(tag, digest, rtmr2 string) string {
+	return fmt.Sprintf("      %s@%s: {mrtd: %s, rtmr0: %s, rtmr1: %s, rtmr2: %s}\n", tag, digest, legacyTestMRTD, legacyTestRTMR0, legacyTestRTMR1, rtmr2)
+}
+
 func newLegacyFixture() *legacyFixture {
 	f := &legacyFixture{
 		now: time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC),
@@ -103,7 +113,7 @@ func newLegacyFixture() *legacyFixture {
 		},
 	}
 	f.verifier.setPins(
-		map[string][]config.ReleasePin{legacyTestRepo: {{Tag: f.tag, Digest: f.digest, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}}},
+		map[string][]config.ReleasePin{legacyTestRepo: {legacyTestPin(f.tag, f.digest)}},
 		[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
 	)
 	return f
@@ -302,6 +312,47 @@ func TestLegacyVerificationRequiresPinnedMeasurements(t *testing.T) {
 			_, err := f.verify(t)
 			if err == nil || !strings.Contains(err.Error(), "release statement of "+legacyTestRepo+"@v0.0.18") {
 				t.Fatalf("err = %v, want a refused release statement", err)
+			}
+		})
+	}
+}
+
+// A catalog statement that names the pinned digest and carries other MRTD and
+// RTMR0 values must not approve a guest that matches those values.
+func TestLegacyVerificationRequiresPinnedPlatform(t *testing.T) {
+	other := strings.Repeat("7", 96)
+	for name, change := range map[string]func(*legacyFixture){
+		"other MRTD": func(f *legacyFixture) {
+			f.enclave.Registers[0] = other
+			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x", MRTD: other, RTMR0: legacyTestRTMR0})
+		},
+		"other RTMR0": func(f *legacyFixture) {
+			f.enclave.Registers[1] = other
+			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x", MRTD: legacyTestMRTD, RTMR0: other})
+		},
+		// The pair is a catalog entry, but not the entry of this release.
+		"other catalog entry": func(f *legacyFixture) {
+			f.enclave.Registers[0], f.enclave.Registers[1] = f.hardware[0].MRTD, f.hardware[0].RTMR0
+		},
+		// Only the empty-pin check refuses this: the empty registers are
+		// equal to the empty pin.
+		"empty registers and a pin with no platform values": func(f *legacyFixture) {
+			f.enclave.Registers[0], f.enclave.Registers[1] = "", ""
+			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x"})
+			pin := legacyTestPin(f.tag, f.digest)
+			pin.MRTD, pin.RTMR0 = "", ""
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {pin}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLegacyFixture()
+			change(f)
+			_, err := f.verify(t)
+			if err == nil || !strings.Contains(err.Error(), "guest of "+legacyTestRepo+"@v0.0.18") {
+				t.Fatalf("err = %v, want a refused guest", err)
 			}
 		})
 	}
@@ -513,8 +564,10 @@ func TestImageConfigPinsMeasurements(t *testing.T) {
 	}
 	for repo, pins := range repos {
 		for _, pin := range pins {
-			if len(pin.RTMR1) != 96 || len(pin.RTMR2) != 96 {
-				t.Errorf("%s@%s has no measurements", repo, pin.Tag)
+			for _, register := range []string{pin.MRTD, pin.RTMR0, pin.RTMR1, pin.RTMR2} {
+				if len(register) != 96 {
+					t.Errorf("%s@%s has an incomplete measurement entry", repo, pin.Tag)
+				}
 			}
 		}
 	}
@@ -524,8 +577,8 @@ func TestImageConfigPinsMeasurements(t *testing.T) {
 // entries must be equal.
 func TestModelsOfOneRepositoryNeedEqualMeasurements(t *testing.T) {
 	model := func(name, rtmr2 string) string {
-		return fmt.Sprintf("  %s:\n    repo: %s\n    releases: [v0.0.18@%s]\n    measurements:\n      v0.0.18@%s: {rtmr1: %s, rtmr2: %s}\n    enclaves: [%s.example]\n",
-			name, legacyTestRepo, legacyTestDigest, legacyTestDigest, legacyTestRTMR1, rtmr2, name)
+		return fmt.Sprintf("  %s:\n    repo: %s\n    releases: [v0.0.18@%s]\n    measurements:\n%s    enclaves: [%s.example]\n",
+			name, legacyTestRepo, legacyTestDigest, legacyTestEntry("v0.0.18", legacyTestDigest, rtmr2), name)
 	}
 	head := fmt.Sprintf("hardware_measurements: [v0.0.47@%s]\nmodels:\n", legacyTestHWDigest)
 	for name, tc := range map[string]struct {
@@ -566,7 +619,7 @@ func TestBackendPinsAreRequiredToStart(t *testing.T) {
 		t.Fatalf("err = %v, want a missing measurement pin", err)
 	}
 
-	body += fmt.Sprintf("    measurements:\n      v0.0.18@%s: {rtmr1: %s, rtmr2: %s}\n", legacyTestDigest, legacyTestRTMR1, legacyTestRTMR2)
+	body += "    measurements:\n" + legacyTestEntry("v0.0.18", legacyTestDigest, legacyTestRTMR2)
 	em, err := NewEnclaveManager([]byte(body), "https://control.example", "", "", "", "", "", time.Minute, false)
 	if err != nil {
 		t.Fatal(err)
@@ -575,7 +628,7 @@ func TestBackendPinsAreRequiredToStart(t *testing.T) {
 	if err != nil || len(pins) != 1 || pins[0].Tag != "v0.0.18" || pins[0].Digest != legacyTestDigest || len(hardware) != 1 {
 		t.Fatalf("installed pins = %+v %+v err=%v", pins, hardware, err)
 	}
-	if pins[0].RTMR1 != legacyTestRTMR1 || pins[0].RTMR2 != legacyTestRTMR2 {
+	if pins[0] != legacyTestPin("v0.0.18", legacyTestDigest) {
 		t.Fatalf("installed measurements = %+v", pins[0])
 	}
 	model, ok := em.GetModel("glm")

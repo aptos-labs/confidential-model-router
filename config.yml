@@ -18,12 +18,18 @@ models:
     # pinned here.
     releases:
       - v0.0.19@8ef040162fbccecf54a7ad2c7602908b9f8535fa307cc092ea7a03bcd84cf2d5
-    # RTMR1 and RTMR2 that the signed statement of each release must carry.
-    # Take the values from the release attestation (predicate.tdx_measurement
-    # in `gh api repos/<repo>/attestations/sha256:<digest>`), and compare
-    # them with a running guest of that release, before you pin a release.
+    # The measurements of a guest of each release. RTMR1 and RTMR2 are the
+    # values that the signed release statement must carry
+    # (predicate.tdx_measurement in
+    # `gh api repos/<repo>/attestations/sha256:<digest>`). MRTD and RTMR0 are
+    # the values of the firmware and the VM shape: one entry of the pinned
+    # hardware-measurements catalog. Compare all four with a running guest of
+    # that release before you pin a release.
     measurements:
       v0.0.19@8ef040162fbccecf54a7ad2c7602908b9f8535fa307cc092ea7a03bcd84cf2d5:
+        # Catalog entry large_1d_v011.
+        mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
+        rtmr0: 75269d07eba2075bbe1bc10448a68e45ff2475b71c78297d4c0f9fc83df241babab9928c6ceb5d198dc7cb754dc48014
         rtmr1: a787299fe2e84295a406dde367abac5b40128c1e13aa81dfde4a5c2e39682e45cde7bb84cefc7f33f25ac645fc265030
         rtmr2: 8781b531d0a5df797aa90e7d174586d645fdd14ccdc3f2098cbf8f38c68e7b8052cdf8fb366a73a16a1208d07123d2c7
     backend_auth_env: GLM_BACKEND_API_KEY
@@ -49,6 +55,9 @@ models:
       - v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6
     measurements:
       v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6:
+        # Catalog entry extra_large_2d_b300_5disk_v011.
+        mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
+        rtmr0: 2194f14f56de0394b7f89bdc90c03972adf7d3808ddde6cd399e04cc5720ea978e14cf956379d6cad892a8349410e9d4
         rtmr1: a787299fe2e84295a406dde367abac5b40128c1e13aa81dfde4a5c2e39682e45cde7bb84cefc7f33f25ac645fc265030
         rtmr2: 37b3770ad9bce6d41815917b65e960f9d6572ea0c3b91fd70c9b51da871b48d4e9bbd3d44c3e104323cfa1e13ec7c07e
     backend_auth_env: KIMI_BACKEND_API_KEY

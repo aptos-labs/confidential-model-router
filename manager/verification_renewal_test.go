@@ -430,12 +430,12 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	})
 	pinned := "v0.0.18@" + legacyTestDigest
 	hardware := "v0.0.47@" + legacyTestHWDigest
-	measurements := map[string]config.ReleaseMeasurement{pinned: {RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}}
+	measurements := map[string]config.ReleaseMeasurement{pinned: {MRTD: legacyTestMRTD, RTMR0: legacyTestRTMR0, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}}
 	// The model fields below feed a log message only. The verifier holds
 	// the pins that decide.
 	repos, catalog := defaultReleaseVerifier.pinSnapshot()
 	t.Cleanup(func() { defaultReleaseVerifier.setPins(repos, catalog) })
-	installed := config.ReleasePin{Tag: "v0.0.18", Digest: legacyTestDigest, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}
+	installed := legacyTestPin("v0.0.18", legacyTestDigest)
 	installedHardware := config.ReleasePin{Tag: "v0.0.47", Digest: legacyTestHWDigest}
 	defaultReleaseVerifier.setPins(map[string][]config.ReleasePin{renewalTestRepo: {installed}}, []config.ReleasePin{installedHardware})
 	model.pinnedReleases = []string{pinned}
@@ -443,7 +443,7 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	em.hardwarePins = []string{hardware}
 	replacement := "v9.9.9@" + strings.Repeat("ab", 32)
 	body := fmt.Sprintf("hardware_measurements: [%q]\nmodels:\n  %s:\n    repo: %s\n    releases: [%q]\n    enclaves: [%q]\n", replacement, renewalTestModel, renewalTestRepo, replacement, existing.host)
-	body += fmt.Sprintf("    measurements:\n      %q: {rtmr1: %s, rtmr2: %s}\n", replacement, strings.Repeat("c", 96), strings.Repeat("d", 96))
+	body += fmt.Sprintf("    measurements:\n      %q: {mrtd: %s, rtmr0: %s, rtmr1: %s, rtmr2: %s}\n", replacement, strings.Repeat("a", 96), strings.Repeat("b", 96), strings.Repeat("c", 96), strings.Repeat("d", 96))
 	path := t.TempDir() + "/config.yaml"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
