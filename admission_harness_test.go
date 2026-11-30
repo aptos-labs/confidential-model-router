@@ -307,7 +307,7 @@ func admissionRequest(path, body, key string) *http.Request {
 	return r
 }
 
-// The handler must scope media ids on the path that reaches a model backend,
+// The handler must scope media ids on each path that reaches a model backend,
 // before applyCacheSalt removes the user cache secret.
 func TestAdmissionHandlerScopesMediaIDs(t *testing.T) {
 	forwarded := make(chan []byte, 1)
@@ -319,40 +319,51 @@ func TestAdmissionHandlerScopesMediaIDs(t *testing.T) {
 		io.WriteString(w, `{}`)
 	}), "", false)
 
-	send := func(key, secret string) string {
+	const content = `{"role":"user","content":[{"type":"image_url","image_url":null,"uuid":"img-1"}]}`
+	const reasoning = `{"role":"user","content":"x","reasoning":{"type":"prompt_embeds","image_url":null,"uuid":"img-1"}}`
+	// send returns the one media id that the backend received.
+	send := func(path, key, fields string) string {
 		t.Helper()
-		body := `{"model":"gpt-oss-120b",` + secret + `"messages":[{"role":"user","content":[{"type":"image_url","image_url":null,"uuid":"img-1"}]}]}`
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, admissionRequest("/v1/chat/completions", body, key))
+		handler.ServeHTTP(rec, admissionRequest(path, "{"+fields+"}", key))
 		handler.client.refreshes.Wait()
 		if rec.Code != http.StatusOK {
 			t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
 		}
-		var sent struct {
-			Messages []struct {
-				Content []struct {
-					UUID string `json:"uuid"`
-				} `json:"content"`
-			} `json:"messages"`
+		sent := string(<-forwarded)
+		if strings.Contains(sent, "img-1") {
+			t.Fatalf("the backend got the client's media id: %s", sent)
 		}
-		if err := json.Unmarshal(<-forwarded, &sent); err != nil {
-			t.Fatal(err)
+		_, after, found := strings.Cut(sent, `"uuid":"`)
+		if !found || len(after) < 44 || after[43] != '"' {
+			t.Fatalf("the backend got no scoped media id: %s", sent)
 		}
-		return sent.Messages[0].Content[0].UUID
+		return after[:43]
+	}
+	chat := func(key, extra, message string) string {
+		return send("/v1/chat/completions", key, `"model":"gpt-oss-120b",`+extra+`"messages":[`+message+`]`)
 	}
 
-	first := send("tk_test", "")
-	if first == "img-1" || len(first) != 43 {
-		t.Fatalf("the backend got media id %q", first)
-	}
-	if again := send("tk_test", ""); again != first {
+	first := chat("tk_test", "", content)
+	if again := chat("tk_test", "", content); again != first {
 		t.Fatalf("the same caller got ids %q and %q", first, again)
 	}
-	if other := send("tk_other", ""); other == first {
+	if other := chat("tk_other", "", content); other == first {
 		t.Fatal("two callers share a media id")
 	}
-	if user := send("tk_test", `"user_cache_secret":"user-1",`); user == first {
+	if user := chat("tk_test", `"user_cache_secret":"user-1",`, content); user == first {
 		t.Fatal("the user cache secret did not change the media id")
+	}
+	// One id for one caller, whatever field carries it.
+	for name, got := range map[string]string{
+		"reasoning":       chat("tk_test", "", reasoning),
+		"batch":           send("/v1/chat/completions", "tk_test", `"model":"gpt-oss-120b","messages":[[`+content+`]]`),
+		"responses input": send("/v1/responses", "tk_test", `"model":"gpt-oss-120b","input":[`+reasoning+`]`),
+		"speech":          send("/v1/audio/speech", "tk_test", `"input":"hi","messages":[`+content+`]`),
+	} {
+		if got != first {
+			t.Errorf("%s: media id %q, want %q", name, got, first)
+		}
 	}
 }
 

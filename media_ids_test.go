@@ -81,17 +81,40 @@ func TestScopeMediaIDsBindsTheIDToTheCaller(t *testing.T) {
 }
 
 func TestScopeMediaIDsCoversEachRequestShape(t *testing.T) {
-	part := `[{"type":"input_image","image_url":"data:image/png;base64,AA==","uuid":"img-1"}]`
-	for name, tc := range map[string]struct{ body, list, field string }{
-		"chat content":            {`{"messages":[{"role":"user","content":` + part + `}]}`, "messages", "content"},
-		"responses content":       {`{"input":[{"role":"user","content":` + part + `}]}`, "input", "content"},
-		"responses tool output":   {`{"input":[{"type":"function_call_output","call_id":"c","output":` + part + `}]}`, "input", "output"},
-		"responses custom output": {`{"input":[{"type":"custom_tool_call_output","call_id":"c","output":` + part + `}]}`, "input", "output"},
+	const scoped = "pJqnfz064DSPNEghkFeNP65alMimrkQXbbELfDhq6lU"
+	part := `{"type":"input_image","image_url":"data:image/png;base64,AA==","uuid":"img-1"}`
+	// vLLM parses "reasoning" as a content part when it is an object of this
+	// type, and a part with a uuid and a media key becomes that media.
+	reasoning := `{"type":"prompt_embeds","image_url":null,"uuid":"img-1"}`
+	message := `{"role":"user","content":[` + part + `]}`
+	for name, body := range map[string]string{
+		"chat content":            `{"messages":[` + message + `]}`,
+		"chat reasoning":          `{"messages":[{"role":"user","content":"x","reasoning":` + reasoning + `}]}`,
+		"chat reasoning_content":  `{"messages":[{"role":"user","content":"x","reasoning_content":` + reasoning + `}]}`,
+		"chat field of any name":  `{"messages":[{"role":"user","content":"x","later_field":[` + part + `]}]}`,
+		"chat content as object":  `{"messages":[{"role":"user","content":` + part + `}]}`,
+		"chat batch":              `{"messages":[[` + message + `],[` + message + `]]}`,
+		"responses content":       `{"input":[` + message + `]}`,
+		"responses reasoning":     `{"input":[{"role":"assistant","content":"x","reasoning":` + reasoning + `}]}`,
+		"responses tool output":   `{"input":[{"type":"function_call_output","call_id":"c","output":[` + part + `]}]}`,
+		"responses custom output": `{"input":[{"type":"custom_tool_call_output","call_id":"c","output":[` + part + `]}]}`,
+		"embeddings batch":        `{"input":[[` + message + `]]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			parts := scopedParts(t, tc.body, "key-a", tc.list, tc.field)
-			if id, _ := partUUID(t, parts[0]); id != "pJqnfz064DSPNEghkFeNP65alMimrkQXbbELfDhq6lU" {
-				t.Fatalf("uuid = %v", id)
+			decoded, err := decodeJSONBody([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			scopeMediaIDs(decoded, "key-a")
+			sent, err := json.Marshal(decoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(sent), "img-1") {
+				t.Fatalf("the client's media id is still in the body: %s", sent)
+			}
+			if got, want := strings.Count(string(sent), scoped), strings.Count(body, "img-1"); got != want {
+				t.Fatalf("%d scoped ids, want %d: %s", got, want, sent)
 			}
 		})
 	}
@@ -140,12 +163,17 @@ func TestScopeMediaIDsRemovesTheIDWithNoCaller(t *testing.T) {
 	}
 }
 
+// The rule stops at the objects that can be content parts. A uuid in tool
+// call arguments, in a schema or outside the messages is the client's data.
 func TestScopeMediaIDsLeavesOtherFieldsAlone(t *testing.T) {
-	const bodyJSON = `{"uuid":"top","metadata":{"uuid":"meta"},"messages":[` +
+	const bodyJSON = `{"uuid":"top","metadata":{"uuid":"meta"},` +
+		`"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"uuid":{"type":"string"}}}}}],` +
+		`"response_format":{"type":"json_schema","json_schema":{"name":"n","schema":{"properties":{"uuid":{"type":"string"}}}}},` +
+		`"messages":[` +
 		`{"role":"assistant","uuid":"message","content":"text",` +
 		`"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":{"uuid":"argument"}}}]},` +
 		`{"role":"user","content":[{"type":"text","text":"t","nested":{"uuid":"nested"}}]},` +
-		`"not an object",{"role":"user","content":{"uuid":"not a list"}}],` +
+		`"not an object"],` +
 		`"input":"text"}`
 	body, err := decodeJSONBody([]byte(bodyJSON))
 	if err != nil {
@@ -183,6 +211,10 @@ func TestInputTokensScopeMediaIDs(t *testing.T) {
 			fields:     `"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="},"uuid":"img-1"}]}]`,
 			wantScoped: true,
 		},
+		chatInputTokensPath + " reasoning": {
+			fields:     `"messages":[{"role":"user","content":"x","reasoning":{"type":"prompt_embeds","image_url":null,"uuid":"img-1"}}]`,
+			wantScoped: true,
+		},
 		responsesInputTokensPath: {
 			fields: `"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA==","uuid":"img-1"}]}]`,
 		},
@@ -193,6 +225,7 @@ func TestInputTokensScopeMediaIDs(t *testing.T) {
 				dispatched = string(body)
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"count":1}`))}, nil
 			}
+			path, _, _ := strings.Cut(path, " ")
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"m",`+tc.fields+`}`))
 			rec := httptest.NewRecorder()
 			handleInputTokens(rec, req, "key-a", nil, dispatch)

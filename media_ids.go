@@ -12,13 +12,9 @@ import (
 // of each other.
 const mediaIDDomainTag = "tinfoil/media-id/v1"
 
-// mediaPartLists maps a body field that holds messages to the message fields
-// that hold content parts: chat messages, then Responses input items, whose
-// parts are message content or tool output.
-var mediaPartLists = map[string][]string{
-	"messages": {"content"},
-	"input":    {"content", "output"},
-}
+// mediaIDRoots are the body fields that hold chat messages or Responses input
+// items.
+var mediaIDRoots = []string{"messages", "input"}
 
 // scopeMediaIDs binds each media id in a request to its caller. vLLM takes
 // the "uuid" of a content part as the key of its multimodal processor cache,
@@ -30,22 +26,40 @@ var mediaPartLists = map[string][]string{
 // Two callers never get the same id. The uuid is removed when the caller has
 // no identity.
 //
+// The rule covers the messages of "messages" and "input". In a message it
+// covers each object that is a field value, and each object in a list that is
+// a field value. vLLM reads content parts from "content", and it also parses
+// "reasoning" as a part when that field is an object. The rule names no
+// field, so it also covers a field that a later engine version parses as a
+// part. It does not go deeper: the arguments of a tool call stay as they are.
+//
 // Call it one time for each request: a second call changes the ids again.
 // Call it before applyCacheSalt, which removes user_cache_secret.
 func scopeMediaIDs(body map[string]any, apiKey string) {
 	identity := cacheSaltIdentity(apiKey)
 	secret, _ := body["user_cache_secret"].(string)
-	for list, fields := range mediaPartLists {
-		messages, _ := body[list].([]any)
-		for _, entry := range messages {
-			message, ok := entry.(map[string]any)
-			if !ok {
-				continue
-			}
-			for _, field := range fields {
-				parts, _ := message[field].([]any)
-				for _, part := range parts {
-					scopeMediaID(part, identity, secret)
+	for _, root := range mediaIDRoots {
+		scopeMessages(body[root], identity, secret)
+	}
+}
+
+// scopeMessages takes a list of messages. A batch request holds a list of
+// such lists, so a list entry can be a list again.
+func scopeMessages(value any, identity, secret string) {
+	entries, _ := value.([]any)
+	for _, entry := range entries {
+		switch entry := entry.(type) {
+		case []any:
+			scopeMessages(entry, identity, secret)
+		case map[string]any:
+			for _, field := range entry {
+				switch field := field.(type) {
+				case map[string]any:
+					scopeMediaID(field, identity, secret)
+				case []any:
+					for _, part := range field {
+						scopeMediaID(part, identity, secret)
+					}
 				}
 			}
 		}
