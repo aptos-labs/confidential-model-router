@@ -78,6 +78,7 @@ func renewalManager(t *testing.T, server *httptest.Server, expiresAt, verifiedAt
 		Enclaves:        map[string]*Enclave{host: existing},
 		expectedHosts:   1,
 		configuredHosts: map[string]verificationAttempt{host: {}},
+		pinnedHosts:     map[string]bool{host: true},
 	}
 	em := &EnclaveManager{models: &sync.Map{}, verifier: verifier, refreshInterval: renewalTestRefresh}
 	em.models.Store(renewalTestModel, model)
@@ -354,6 +355,65 @@ func TestAttestationRejectsMissingOrExpiredVerificationDeadline(t *testing.T) {
 				t.Fatalf("invalid deadline modified model state: enclaves=%d tag=%q measurement=%v", len(model.Enclaves), model.Tag, model.SourceMeasurement)
 			}
 		})
+	}
+}
+
+// The runtime config comes from the control plane. It may remove a host that
+// the image lists. It must not add a host: the router would verify it and send
+// it prompts.
+func TestRuntimeConfigCannotAddBackendHost(t *testing.T) {
+	server, key := renewalServer(t, nil)
+	now := time.Now()
+	listed := strings.TrimPrefix(server.URL, "https://")
+	var verified []string
+	em, model, existing := renewalManager(t, server, now.Add(2*attestationRenewalWindow), now, func(host, _ string) (*verify.Verification, error) {
+		verified = append(verified, host)
+		return renewalVerification(key, now.Add(2*attestationRenewalWindow)), nil
+	})
+	path := t.TempDir() + "/config.yaml"
+	em.updateConfigURL = path
+	write := func(hosts ...string) {
+		t.Helper()
+		quoted := make([]string, len(hosts))
+		for i, host := range hosts {
+			quoted[i] = fmt.Sprintf("%q", host)
+		}
+		body := fmt.Sprintf("models:\n  %s:\n    repo: %s\n    enclaves: [%s]\n", renewalTestModel, renewalTestRepo, strings.Join(quoted, ", "))
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(listed, "unlisted.example:443")
+	if err := em.sync(); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.configuredHosts) != 1 || model.expectedHosts != 1 {
+		t.Fatalf("configured hosts = %v, expected = %d; the runtime config added a host", model.configuredHosts, model.expectedHosts)
+	}
+	if _, ok := model.configuredHosts[listed]; !ok || model.Enclaves[listed] != existing {
+		t.Fatal("the listed backend was dropped")
+	}
+
+	write("unlisted.example:443")
+	if err := em.sync(); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.configuredHosts) != 0 || len(model.Enclaves) != 0 {
+		t.Fatalf("configured hosts = %v, enclaves = %d; want none", model.configuredHosts, len(model.Enclaves))
+	}
+	for _, host := range verified {
+		if host != listed {
+			t.Fatalf("the router verified the unlisted host %s", host)
+		}
+	}
+
+	write(listed)
+	if err := em.sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := model.configuredHosts[listed]; !ok {
+		t.Fatal("a listed host could not be restored")
 	}
 }
 

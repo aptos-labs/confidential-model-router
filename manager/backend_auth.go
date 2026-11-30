@@ -79,6 +79,13 @@ func applyBackendAuthorization(req *http.Request) {
 	}
 	if authorization := state.credentials[backendTarget{state.model, req.URL.Host}]; authorization != "" {
 		req.Header.Set("Authorization", authorization)
+		return
+	}
+	// A model with scoped credentials has one for each backend host of the
+	// image. A host with none is not one of them, and the caller's own
+	// credential must not go to it.
+	if state.credentials.hasModel(state.model) {
+		req.Header.Del("Authorization")
 	}
 }
 

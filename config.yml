@@ -1,7 +1,8 @@
 # Trust anchor baked into the image. Repo pins, release digests, the hardware
 # catalog, and backend credentials are fixed here; a change requires a router
-# release. Live hostnames, overload, and cache-route settings refresh from
-# UPDATE_CONFIG_URL.
+# release. The backend hostnames listed here are fixed too: UPDATE_CONFIG_URL
+# can remove a listed host and restore it, and cannot add one. Overload and
+# cache-route settings refresh from UPDATE_CONFIG_URL.
 
 # tinfoilsh/hardware-measurements v0.0.47, the catalog the ATC serves.
 hardware_measurements:
