@@ -15,6 +15,7 @@ import (
 	"github.com/tinfoilsh/confidential-model-router/config"
 	"github.com/tinfoilsh/tinfoil-go/verify/measurement"
 	legacyattestation "github.com/tinfoilsh/verifier/attestation"
+	"gopkg.in/yaml.v2"
 )
 
 const (
@@ -268,6 +269,23 @@ func TestLegacyVerificationRequiresPinnedMeasurements(t *testing.T) {
 		"statement with one more register": func(f *legacyFixture) {
 			f.source.Registers = append(f.source.Registers, other)
 		},
+		// Only the type check refuses these two: the registers are the
+		// pinned ones.
+		"SEV statement with the pinned registers": func(f *legacyFixture) {
+			f.source.Type = legacyattestation.SevGuestV2
+		},
+		"guest-type statement with the pinned registers": func(f *legacyFixture) {
+			f.source.Type = legacyattestation.TdxGuestV2
+		},
+		// Only the empty-pin check refuses this: the empty registers
+		// are equal to the empty pin.
+		"empty registers and a pin with no measurements": func(f *legacyFixture) {
+			f.source.Registers[1], f.source.Registers[2] = "", ""
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {{Tag: f.tag, Digest: f.digest}}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+		},
 		"no statement measurement": func(f *legacyFixture) {
 			f.source = nil
 		},
@@ -484,14 +502,12 @@ func TestImageConfigPinsMeasurements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.FromBytes(data)
-	if err != nil {
-		t.Fatal(err)
+	// The router's parser takes the last of two equal keys with no error.
+	// A strict parse here refuses a duplicate or unknown key in the image.
+	if err := yaml.UnmarshalStrict(data, &config.Config{}); err != nil {
+		t.Fatalf("the image config has a duplicate or unknown key: %v", err)
 	}
-	repos, hardware, err := backendPins(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, repos, hardware := imagePins(t)
 	if len(repos) == 0 || len(hardware) == 0 {
 		t.Fatalf("the image config pins %d repositories and %d hardware releases", len(repos), len(hardware))
 	}
@@ -501,6 +517,37 @@ func TestImageConfigPinsMeasurements(t *testing.T) {
 				t.Errorf("%s@%s has no measurements", repo, pin.Tag)
 			}
 		}
+	}
+}
+
+// Two models of one repository share its pins in the verifier, so their
+// entries must be equal.
+func TestModelsOfOneRepositoryNeedEqualMeasurements(t *testing.T) {
+	model := func(name, rtmr2 string) string {
+		return fmt.Sprintf("  %s:\n    repo: %s\n    releases: [v0.0.18@%s]\n    measurements:\n      v0.0.18@%s: {rtmr1: %s, rtmr2: %s}\n    enclaves: [%s.example]\n",
+			name, legacyTestRepo, legacyTestDigest, legacyTestDigest, legacyTestRTMR1, rtmr2, name)
+	}
+	head := fmt.Sprintf("hardware_measurements: [v0.0.47@%s]\nmodels:\n", legacyTestHWDigest)
+	for name, tc := range map[string]struct {
+		second  string
+		wantErr string
+	}{
+		"equal entries": {second: legacyTestRTMR2},
+		"other RTMR2":   {second: strings.Repeat("7", 96), wantErr: "pins a different release set"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.FromBytes([]byte(head + model("a", legacyTestRTMR2) + model("b", tc.second)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = backendPins(cfg)
+			if tc.wantErr == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 

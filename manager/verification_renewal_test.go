@@ -431,6 +431,13 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	pinned := "v0.0.18@" + legacyTestDigest
 	hardware := "v0.0.47@" + legacyTestHWDigest
 	measurements := map[string]config.ReleaseMeasurement{pinned: {RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}}
+	// The model fields below feed a log message only. The verifier holds
+	// the pins that decide.
+	repos, catalog := defaultReleaseVerifier.pinSnapshot()
+	t.Cleanup(func() { defaultReleaseVerifier.setPins(repos, catalog) })
+	installed := config.ReleasePin{Tag: "v0.0.18", Digest: legacyTestDigest, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}
+	installedHardware := config.ReleasePin{Tag: "v0.0.47", Digest: legacyTestHWDigest}
+	defaultReleaseVerifier.setPins(map[string][]config.ReleasePin{renewalTestRepo: {installed}}, []config.ReleasePin{installedHardware})
 	model.pinnedReleases = []string{pinned}
 	model.pinnedMeasurements = maps.Clone(measurements)
 	em.hardwarePins = []string{hardware}
@@ -450,6 +457,10 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	}
 	if !maps.Equal(model.pinnedMeasurements, measurements) {
 		t.Fatalf("runtime config replaced measurements: %v", model.pinnedMeasurements)
+	}
+	code, hardwarePins, err := defaultReleaseVerifier.pinsFor(renewalTestRepo)
+	if err != nil || len(code) != 1 || code[0] != installed || len(hardwarePins) != 1 || hardwarePins[0] != installedHardware {
+		t.Fatalf("runtime config changed the verifier pins: %+v %+v err=%v", code, hardwarePins, err)
 	}
 	if _, ok := model.configuredHosts[existing.host]; !ok {
 		t.Fatal("ignoring a release pin also dropped the backend")
