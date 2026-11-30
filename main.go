@@ -941,6 +941,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				// or jumping ahead of other users.
 				delete(body, "priority")
 				stripVLLMInternalFields(body)
+				scopeMediaIDs(body, apiKey)
 
 				// Admit before any internal dispatch (file conversion, tool
 				// loop) so they all reuse this request's context and
@@ -1090,6 +1091,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				return
 			}
 			if speechBody != nil {
+				scopeMediaIDs(speechBody, apiKey)
 				// Speech does not support cache salting.
 				applyCacheSalt(speechBody, r.URL.Path, apiKey, false)
 				stripVLLMInternalFields(speechBody)

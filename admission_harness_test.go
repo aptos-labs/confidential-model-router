@@ -307,6 +307,55 @@ func admissionRequest(path, body, key string) *http.Request {
 	return r
 }
 
+// The handler must scope media ids on the path that reaches a model backend,
+// before applyCacheSalt removes the user cache secret.
+func TestAdmissionHandlerScopesMediaIDs(t *testing.T) {
+	forwarded := make(chan []byte, 1)
+	_, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
+	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		forwarded <- data
+		io.WriteString(w, `{}`)
+	}), "", false)
+
+	send := func(key, secret string) string {
+		t.Helper()
+		body := `{"model":"gpt-oss-120b",` + secret + `"messages":[{"role":"user","content":[{"type":"image_url","image_url":null,"uuid":"img-1"}]}]}`
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, admissionRequest("/v1/chat/completions", body, key))
+		handler.client.refreshes.Wait()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+		}
+		var sent struct {
+			Messages []struct {
+				Content []struct {
+					UUID string `json:"uuid"`
+				} `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(<-forwarded, &sent); err != nil {
+			t.Fatal(err)
+		}
+		return sent.Messages[0].Content[0].UUID
+	}
+
+	first := send("tk_test", "")
+	if first == "img-1" || len(first) != 43 {
+		t.Fatalf("the backend got media id %q", first)
+	}
+	if again := send("tk_test", ""); again != first {
+		t.Fatalf("the same caller got ids %q and %q", first, again)
+	}
+	if other := send("tk_other", ""); other == first {
+		t.Fatal("two callers share a media id")
+	}
+	if user := send("tk_test", `"user_cache_secret":"user-1",`); user == first {
+		t.Fatal("the user cache secret did not change the media id")
+	}
+}
+
 func TestAdmissionHandlerEntryPoints(t *testing.T) {
 	const precisionSeed = "9007199254740993" // 2^53+1 cannot be represented by float64.
 	var multipartBody bytes.Buffer
