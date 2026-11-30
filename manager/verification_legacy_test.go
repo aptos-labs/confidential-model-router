@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -374,6 +375,50 @@ func TestLegacyVerificationReportsParserPanicAsError(t *testing.T) {
 	v, err := f.verifier.verify("host.example", legacyTestRepo)
 	if err == nil || v != nil || !strings.Contains(err.Error(), "panicked") {
 		t.Fatalf("verification = %v, err = %v; want a panic reported as an error", v, err)
+	}
+}
+
+func TestLegacyVerificationWithNoResultIsAnError(t *testing.T) {
+	f := newLegacyFixture()
+	f.verifier.verifyDocument = func(*legacyattestation.Document) (*legacyattestation.Verification, error) {
+		runtime.Goexit()
+		return nil, nil
+	}
+	v, err := f.verifier.verify("host.example", legacyTestRepo)
+	if err == nil || v != nil {
+		t.Fatalf("verification = %v, err = %v; an exit with no result must be an error", v, err)
+	}
+}
+
+// The production document verifier must refuse a body that expands past the
+// quote limit before the vendored verifier reads it.
+func TestDocumentVerifierRefusesExpandingBody(t *testing.T) {
+	doc := &legacyattestation.Document{Format: legacyattestation.TdxGuestV2, Body: compressedZeros(t, 64<<20)}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := newReleaseVerifier().verifyDocument(doc)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "expands to more than") {
+		t.Fatalf("err = %v", err)
+	}
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 16<<20 {
+		t.Fatalf("the refused body made the verifier allocate %d bytes", grown)
+	}
+}
+
+func TestRefusedFormatErrorIsShort(t *testing.T) {
+	f := newLegacyFixture()
+	long := legacyattestation.PredicateType(strings.Repeat("x", 4<<20))
+	f.verifier.fetchDocument = func(context.Context, string) (*legacyattestation.Document, error) {
+		return &legacyattestation.Document{Format: long}, nil
+	}
+	_, err := f.verify(t)
+	if err == nil || !strings.Contains(err.Error(), "is not accepted") {
+		t.Fatalf("err = %.200v", err)
+	}
+	if len(err.Error()) > 512 {
+		t.Fatalf("the error carries %d bytes of backend text", len(err.Error()))
 	}
 }
 

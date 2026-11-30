@@ -75,7 +75,7 @@ func newReleaseVerifier() *releaseVerifier {
 		repos:          map[string][]config.ReleasePin{},
 		now:            time.Now,
 		fetchDocument:  fetchAttestationDocument,
-		verifyDocument: (*legacyattestation.Document).Verify,
+		verifyDocument: verifyBoundedDocument,
 		fetchV3:        fetchAttestationV3,
 	}
 	r.verifyCode = r.verifySigstoreCode
@@ -86,6 +86,16 @@ func newReleaseVerifier() *releaseVerifier {
 
 func verifyEnclave(host, repo string) (*verify.Verification, error) {
 	return defaultReleaseVerifier.verify(host, repo)
+}
+
+// verifyBoundedDocument checks the expanded size of the document body before
+// the vendored verifier reads it. That verifier expands the gzip body with no
+// limit, and recover cannot catch an out-of-memory failure.
+func verifyBoundedDocument(doc *legacyattestation.Document) (*legacyattestation.Verification, error) {
+	if _, err := decompressQuote(doc.Body); err != nil {
+		return nil, fmt.Errorf("attestation document body: %w", err)
+	}
+	return doc.Verify()
 }
 
 // verify bounds the whole verification. Sigstore trust-root loading uses the
@@ -100,7 +110,8 @@ func (r *releaseVerifier) verify(host, repo string) (*verify.Verification, error
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		var o outcome
+		// An exit with no result, for example runtime.Goexit, must not read as success.
+		o := outcome{err: fmt.Errorf("verifying %s: verification did not complete", host)}
 		// The quote, the collateral and the bundles are backend-supplied bytes.
 		// A parser panic on them must fail this verification, not the router.
 		defer func() {
@@ -133,7 +144,8 @@ func (r *releaseVerifier) verifyWithin(ctx context.Context, host, repo string) (
 		if doc != nil {
 			format = doc.Format
 		}
-		return nil, fmt.Errorf("attestation format %q is not accepted: backends must attest as %s", format, legacyattestation.TdxGuestV2)
+		// The format is backend-supplied text of any length: print a prefix only.
+		return nil, fmt.Errorf("attestation format %.64q is not accepted: backends must attest as %s", string(format), legacyattestation.TdxGuestV2)
 	}
 	codePins, hardwarePins, err := r.pinsFor(repo)
 	if err != nil {
@@ -147,7 +159,7 @@ func (r *releaseVerifier) verifyWithin(ctx context.Context, host, repo string) (
 		return nil, errors.New("attestation document carries no measurement")
 	}
 	if verified.Measurement.Type != legacyattestation.TdxGuestV2 {
-		return nil, fmt.Errorf("attestation measurement type %q is not accepted", verified.Measurement.Type)
+		return nil, fmt.Errorf("attestation measurement type %.64q is not accepted", string(verified.Measurement.Type))
 	}
 	if verified.TLSPublicKeyFP == "" {
 		return nil, errors.New("verified attestation has no TLS key fingerprint")

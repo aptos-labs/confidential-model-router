@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -163,7 +165,9 @@ func TestSignedCollateralBodyShape(t *testing.T) {
 		{"case variant of the qe member", qePath, `{"enclaveIdentity":{},"signature":"ab","EnclaveIdentity":{}}`, "unexpected member"},
 		{"case variant of the signature", tcbPath, `{"tcbInfo":{},"signature":"ab","Signature":"cd"}`, "unexpected member"},
 		{"repeated signed member", tcbPath, `{"tcbInfo":{},"signature":"ab","tcbInfo":{"version":3}}`, "repeats"},
-		{"escaped repeat of the signed member", tcbPath, `{"tcbInfo":{},"signature":"ab","tcbInfo":{}}`, "repeats"},
+		{"escaped repeat of the signed member", tcbPath, `{"tcbInfo":{},"signature":"ab","` + "\\u0074" + `cbInfo":{}}`, "repeats"},
+		{"escaped case variant", tcbPath, `{"tcbInfo":{},"signature":"ab","` + "\\u0054" + `cbInfo":{}}`, "unexpected member"},
+		{"very long member name", tcbPath, `{"tcbInfo":{},"signature":"ab","` + strings.Repeat("A", 1<<20) + `":1}`, "unexpected member"},
 		{"repeated signature", tcbPath, `{"tcbInfo":{},"signature":"ab","signature":"cd"}`, "repeats"},
 		{"unrelated member", tcbPath, `{"tcbInfo":{},"signature":"ab","extra":1}`, "unexpected member"},
 		{"qe member in a tcb response", tcbPath, `{"enclaveIdentity":{},"signature":"ab"}`, "unexpected member"},
@@ -184,9 +188,46 @@ func TestSignedCollateralBodyShape(t *testing.T) {
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v, want containing %q", err, tc.want)
+				t.Fatalf("err = %.200v, want containing %q", err, tc.want)
+			}
+			if len(err.Error()) > 512 {
+				t.Fatalf("the error carries %d bytes of backend text", len(err.Error()))
 			}
 		})
+	}
+}
+
+// A small gzip stream can expand to gigabytes. The quote must be refused
+// above the limit, and the read must stop there.
+func compressedZeros(t *testing.T, size int) string {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := gzip.NewWriter(&buffer)
+	if _, err := writer.Write(make([]byte, size)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buffer.Bytes())
+}
+
+func TestQuoteBodyExpansionIsBounded(t *testing.T) {
+	if raw, err := decompressQuote(compressedZeros(t, maxQuoteBytes)); err != nil || len(raw) != maxQuoteBytes {
+		t.Fatalf("a quote at the limit: len = %d, err = %v", len(raw), err)
+	}
+	for _, size := range []int{maxQuoteBytes + 1, 64 << 20} {
+		body := compressedZeros(t, size)
+		if _, err := decompressQuote(body); err == nil || !strings.Contains(err.Error(), "expands to more than") {
+			t.Fatalf("%d bytes expanded from %d: err = %v", size, len(body), err)
+		}
+		if _, err := quoteFromV2Body(body); err == nil {
+			t.Fatalf("%d bytes: the quote parser accepted a cut quote", size)
+		}
+	}
+	v2, _ := tdxFixtures(t)
+	if _, err := decompressQuote(v2); err != nil {
+		t.Fatalf("the captured production quote must fit: %v", err)
 	}
 }
 
@@ -224,8 +265,14 @@ func TestCapturedTdxPolicyRejectsUnsignedCollateralMember(t *testing.T) {
 				if err := checkSignedCollateralBody(strings.SplitN(strings.TrimPrefix(response.URL, "https://api.trustedservices.intel.com"), "?", 2)[0], genuine); err != nil {
 					t.Fatalf("the genuine response must pass: %v", err)
 				}
+				// The unsigned member has other content than the signed one: an
+				// attacker would put a better TCB status or another enclave identity here.
+				unsigned := strings.Replace(string(members[tc.signed]), `"version":`, `"forged":true,"version":`, 1)
+				if unsigned == string(members[tc.signed]) {
+					t.Fatalf("the %s member has no version field to change", tc.signed)
+				}
 				trimmed := strings.TrimRight(string(genuine), " \r\n\t")
-				forged := trimmed[:len(trimmed)-1] + `,"` + tc.variant + `":` + string(members[tc.signed]) + `}`
+				forged := trimmed[:len(trimmed)-1] + `,"` + tc.variant + `":` + unsigned + `}`
 				response.Body = base64.StdEncoding.EncodeToString([]byte(forged))
 				changed++
 			}

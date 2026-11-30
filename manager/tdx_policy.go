@@ -151,7 +151,14 @@ func sameTdxPlatform(v2Quote, v3Quote *pb.QuoteV4) error {
 	return nil
 }
 
-func quoteFromV2Body(body string) (*pb.QuoteV4, error) {
+// maxQuoteBytes bounds the expanded TDX quote of a tdx-guest/v2 document. A
+// real quote is about 5 KiB.
+const maxQuoteBytes = 64 << 10
+
+// decompressQuote expands the gzip body of a tdx-guest/v2 document. The backend
+// supplies the body, and a small gzip stream can expand to gigabytes. The read
+// stops just above maxQuoteBytes, and a larger quote is an error: it is not cut.
+func decompressQuote(body string) ([]byte, error) {
 	compressed, err := base64.StdEncoding.DecodeString(body)
 	if err != nil {
 		return nil, err
@@ -161,7 +168,18 @@ func quoteFromV2Body(body string) (*pb.QuoteV4, error) {
 		return nil, err
 	}
 	defer reader.Close()
-	raw, err := io.ReadAll(io.LimitReader(reader, maxAttestationDocBytes))
+	raw, err := io.ReadAll(io.LimitReader(reader, maxQuoteBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxQuoteBytes {
+		return nil, fmt.Errorf("quote expands to more than %d bytes", maxQuoteBytes)
+	}
+	return raw, nil
+}
+
+func quoteFromV2Body(body string) (*pb.QuoteV4, error) {
+	raw, err := decompressQuote(body)
 	if err != nil {
 		return nil, err
 	}
@@ -317,16 +335,17 @@ func checkSignedCollateralBody(path string, body []byte) error {
 		if !ok {
 			return fmt.Errorf("%s response has a member name that is not a string", signed)
 		}
+		// A member name is backend-supplied text of any length: print a prefix only.
 		if name != signed && name != "signature" {
-			return fmt.Errorf("%s response has the unexpected member %q", signed, name)
+			return fmt.Errorf("%s response has the unexpected member %.64q", signed, name)
 		}
 		if seen[name] {
-			return fmt.Errorf("%s response repeats the member %q", signed, name)
+			return fmt.Errorf("%s response repeats the member %.64q", signed, name)
 		}
 		seen[name] = true
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
-			return fmt.Errorf("parsing %s response member %q: %w", signed, name, err)
+			return fmt.Errorf("parsing %s response member %.64q: %w", signed, name, err)
 		}
 	}
 	if _, err := decoder.Token(); err != nil {
