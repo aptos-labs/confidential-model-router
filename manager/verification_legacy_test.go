@@ -77,8 +77,9 @@ func newLegacyFixture() *legacyFixture {
 		hardware: map[string][]*legacyattestation.HardwareMeasurement{},
 		now:      func() time.Time { return f.now },
 		fetchDocument: func(context.Context, string) (*legacyattestation.Document, error) {
-			return &legacyattestation.Document{}, nil
+			return &legacyattestation.Document{Format: legacyattestation.TdxGuestV2}, nil
 		},
+		checkTdx: func(*legacyattestation.Document, []byte) error { return nil },
 		verifyDocument: func(*legacyattestation.Document) (*legacyattestation.Verification, error) {
 			return &legacyattestation.Verification{Measurement: f.enclave, TLSPublicKeyFP: legacyTestTLS, HPKEPublicKey: legacyTestHPKE}, nil
 		},
@@ -268,43 +269,111 @@ func TestLegacyVerificationCachesImmutableReleaseData(t *testing.T) {
 	}
 }
 
-func TestLegacyVerificationChecksTdxPolicyOnly(t *testing.T) {
-	tdx := newLegacyFixture()
+func TestLegacyVerificationAlwaysChecksTdxPolicy(t *testing.T) {
+	f := newLegacyFixture()
 	var checked atomic.Int32
-	tdx.verifier.checkTdx = func(_ *legacyattestation.Document, v3 []byte) error {
+	f.verifier.checkTdx = func(_ *legacyattestation.Document, v3 []byte) error {
 		checked.Add(1)
 		if !strings.Contains(string(v3), sigstoreCodeFormat) {
 			t.Fatal("TDX policy did not receive the v3 document")
 		}
 		return nil
 	}
-	if _, err := tdx.verify(t); err != nil {
+	if _, err := f.verify(t); err != nil {
 		t.Fatal(err)
 	}
 	if checked.Load() != 1 {
 		t.Fatalf("TDX policy checks = %d", checked.Load())
 	}
 
-	sev := newLegacyFixture()
-	sev.enclave = &legacyattestation.Measurement{Type: legacyattestation.SevGuestV2, Registers: []string{sev.source.Registers[0]}}
-	sev.verifier.checkTdx = func(*legacyattestation.Document, []byte) error {
-		t.Fatal("SEV verification consulted the TDX policy")
-		return nil
+	failing := newLegacyFixture()
+	failing.verifier.checkTdx = func(*legacyattestation.Document, []byte) error { return errors.New("debug TD") }
+	if _, err := failing.verify(t); err == nil || !strings.Contains(err.Error(), "debug TD") {
+		t.Fatalf("a failed platform policy was accepted: %v", err)
 	}
-	if _, err := sev.verify(t); err != nil {
-		t.Fatal(err)
+
+	unset := newLegacyFixture()
+	unset.verifier.checkTdx = nil
+	if _, err := unset.verify(t); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("a verifier with no platform policy must fail closed: %v", err)
 	}
 }
 
-func TestLegacyVerificationSkipsHardwareForSEV(t *testing.T) {
-	f := newLegacyFixture()
-	f.enclave = &legacyattestation.Measurement{Type: legacyattestation.SevGuestV2, Registers: []string{f.source.Registers[0]}}
-	f.hardware = nil
-	if _, err := f.verify(t); err != nil {
-		t.Fatal(err)
+// A backend writes the format field of its document. Every format except
+// tdx-guest/v2 would skip the platform policy, RTMR3 and the hardware
+// measurements, so the router must refuse it before it reads the body.
+func TestLegacyVerificationRejectsOtherDocumentFormats(t *testing.T) {
+	formats := []legacyattestation.PredicateType{
+		legacyattestation.TdxGuestV1,
+		legacyattestation.SevGuestV1,
+		legacyattestation.SevGuestV2,
+		legacyattestation.SnpTdxMultiPlatformV1,
+		"",
+		"https://tinfoil.sh/predicate/tdx-guest/v3",
 	}
-	if f.hardwareReads.Load() != 0 {
-		t.Fatal("SEV-SNP verification must not consult TDX hardware measurements")
+	for _, format := range formats {
+		t.Run(string(format), func(t *testing.T) {
+			f := newLegacyFixture()
+			f.verifier.fetchDocument = func(context.Context, string) (*legacyattestation.Document, error) {
+				return &legacyattestation.Document{Format: format}, nil
+			}
+			f.verifier.verifyDocument = func(*legacyattestation.Document) (*legacyattestation.Verification, error) {
+				t.Fatal("a refused format reached the document verifier")
+				return nil, nil
+			}
+			if _, err := f.verify(t); err == nil || !strings.Contains(err.Error(), "is not accepted") {
+				t.Fatalf("format %q: err = %v", format, err)
+			}
+			if f.releaseChecks.Load() != 0 || f.hardwareReads.Load() != 0 {
+				t.Fatal("a refused format reached release verification")
+			}
+		})
+	}
+}
+
+// The verified measurement type must be tdx-guest/v2 as well. A release
+// attestation holds an SEV-SNP register too, so an SEV measurement that
+// matches it must not pass with no platform checks.
+func TestLegacyVerificationRejectsOtherMeasurementTypes(t *testing.T) {
+	cases := map[string]func(f *legacyFixture) *legacyattestation.Measurement{
+		"sev-snp v2": func(f *legacyFixture) *legacyattestation.Measurement {
+			return &legacyattestation.Measurement{Type: legacyattestation.SevGuestV2, Registers: []string{f.source.Registers[0]}}
+		},
+		"sev-snp v1": func(f *legacyFixture) *legacyattestation.Measurement {
+			return &legacyattestation.Measurement{Type: legacyattestation.SevGuestV1, Registers: []string{f.source.Registers[0]}}
+		},
+		"tdx v1": func(f *legacyFixture) *legacyattestation.Measurement {
+			return &legacyattestation.Measurement{Type: legacyattestation.TdxGuestV1, Registers: f.enclave.Registers}
+		},
+	}
+	for name, enclave := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newLegacyFixture()
+			f.enclave = enclave(f)
+			f.verifier.checkTdx = func(*legacyattestation.Document, []byte) error {
+				t.Fatal("a refused measurement type reached the platform policy")
+				return nil
+			}
+			if _, err := f.verify(t); err == nil || !strings.Contains(err.Error(), "is not accepted") {
+				t.Fatalf("err = %v", err)
+			}
+			if f.releaseChecks.Load() != 0 || f.hardwareReads.Load() != 0 {
+				t.Fatal("a refused measurement type reached release verification")
+			}
+		})
+	}
+}
+
+func TestLegacyVerificationReportsParserPanicAsError(t *testing.T) {
+	f := newLegacyFixture()
+	f.verifier.verifyDocument = func(*legacyattestation.Document) (*legacyattestation.Verification, error) {
+		var registers []string
+		_ = registers[4] // the kind of panic a malformed quote causes in the parser
+		return nil, nil
+	}
+	v, err := f.verifier.verify("host.example", legacyTestRepo)
+	if err == nil || v != nil || !strings.Contains(err.Error(), "panicked") {
+		t.Fatalf("verification = %v, err = %v; want a panic reported as an error", v, err)
 	}
 }
 

@@ -70,10 +70,10 @@ func verifyCapturedTdxPolicy(v2Body string, v3Document []byte, now time.Time) er
 		Now:              now,
 		Getter:           capturedCollateral{responses: responses},
 	}
-	if err := verify.TdxQuote(v2Quote, options); err != nil {
+	if err := recoverPanic(func() error { return verify.TdxQuote(v2Quote, options) }); err != nil {
 		return fmt.Errorf("verifying v2 quote against collateral: %w", err)
 	}
-	if err := verify.TdxQuote(v3Quote, options); err != nil {
+	if err := recoverPanic(func() error { return verify.TdxQuote(v3Quote, options) }); err != nil {
 		return fmt.Errorf("verifying TDX collateral: %w", err)
 	}
 	if err := applyTdxModulePolicy(v3Quote); err != nil {
@@ -225,8 +225,11 @@ func quoteFromV3Document(raw []byte) (*pb.QuoteV4, []capturedResponse, error) {
 }
 
 func quoteV4(raw []byte) (*pb.QuoteV4, error) {
-	parsed, err := abi.QuoteToProto(raw)
-	if err != nil {
+	var parsed any
+	if err := recoverPanic(func() (err error) {
+		parsed, err = abi.QuoteToProto(raw)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	quote, ok := parsed.(*pb.QuoteV4)
@@ -234,6 +237,18 @@ func quoteV4(raw []byte) (*pb.QuoteV4, error) {
 		return nil, fmt.Errorf("quote type %T", parsed)
 	}
 	return quote, nil
+}
+
+// recoverPanic runs a go-tdx-guest call on backend-supplied bytes and reports
+// a panic as an error. The library reads a quote at fixed offsets and does not
+// check every length field, so some short or inconsistent quotes make it panic.
+func recoverPanic(call func() error) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("go-tdx-guest panicked: %v", recovered)
+		}
+	}()
+	return call()
 }
 
 // capturedCollateral answers go-tdx-guest's Intel PCS requests from the
@@ -258,9 +273,72 @@ func (c capturedCollateral) Get(rawURL string) (map[string][]string, []byte, err
 		if err != nil {
 			return nil, nil, fmt.Errorf("decoding captured response for %s: %w", rawURL, err)
 		}
+		if err := checkSignedCollateralBody(requested.Path, body); err != nil {
+			return nil, nil, fmt.Errorf("captured response for %s: %w", rawURL, err)
+		}
 		return response.Headers, body, nil
 	}
 	return nil, nil, fmt.Errorf("attestation collateral has no response for %s", rawURL)
+}
+
+// checkSignedCollateralBody requires a TCB Info or QE Identity response to have
+// exactly the shape that Intel's PCS serves: {"<signed member>": ..., "signature": ...}.
+// The backend supplies these bodies. go-tdx-guest v0.3.1 verifies Intel's
+// signature over the signed member, and then reads the values that it evaluates
+// with a decoder that also matches a member whose name differs only in case.
+// An extra member such as "TCBINFO" would replace the signed values with
+// unsigned ones. Member names are compared exactly, and each may occur once.
+func checkSignedCollateralBody(path string, body []byte) error {
+	var signed string
+	switch {
+	case strings.HasSuffix(path, "/tcb"):
+		signed = "tcbInfo"
+	case strings.HasSuffix(path, "/qe/identity"):
+		signed = "enclaveIdentity"
+	default:
+		// CRLs and certificates are not JSON. Their own signatures cover them whole.
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	opening, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("parsing %s response: %w", signed, err)
+	}
+	if delimiter, ok := opening.(json.Delim); !ok || delimiter != '{' {
+		return fmt.Errorf("%s response is not a JSON object", signed)
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return fmt.Errorf("parsing %s response: %w", signed, err)
+		}
+		name, ok := token.(string)
+		if !ok {
+			return fmt.Errorf("%s response has a member name that is not a string", signed)
+		}
+		if name != signed && name != "signature" {
+			return fmt.Errorf("%s response has the unexpected member %q", signed, name)
+		}
+		if seen[name] {
+			return fmt.Errorf("%s response repeats the member %q", signed, name)
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return fmt.Errorf("parsing %s response member %q: %w", signed, name, err)
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("parsing %s response: %w", signed, err)
+	}
+	if !seen[signed] || !seen["signature"] {
+		return fmt.Errorf("%s response must contain the %q and \"signature\" members", signed, signed)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s response has data after the JSON object", signed)
+	}
+	return nil
 }
 
 func collateralURLMatches(requested, captured *url.URL) bool {

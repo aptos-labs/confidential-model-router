@@ -148,6 +148,141 @@ func TestCollateralMatchIgnoresExtraParameters(t *testing.T) {
 	}
 }
 
+func TestSignedCollateralBodyShape(t *testing.T) {
+	const tcbPath = "/tdx/certification/v4/tcb"
+	const qePath = "/tdx/certification/v4/qe/identity"
+	cases := []struct {
+		name, path, body, want string
+	}{
+		{"tcb info", tcbPath, `{"tcbInfo":{"version":3},"signature":"ab"}`, ""},
+		{"qe identity", qePath, `{"enclaveIdentity":{"version":2},"signature":"ab"}`, ""},
+		{"members in the other order", tcbPath, `{"signature":"ab","tcbInfo":{}}`, ""},
+		{"crl is not checked", "/sgx/certification/v4/pckcrl", "\x30\x82", ""},
+		{"case variant of the signed member", tcbPath, `{"tcbInfo":{},"signature":"ab","TCBINFO":{"version":3}}`, "unexpected member"},
+		{"case variant before the signed member", tcbPath, `{"TcbInfo":{},"tcbInfo":{},"signature":"ab"}`, "unexpected member"},
+		{"case variant of the qe member", qePath, `{"enclaveIdentity":{},"signature":"ab","EnclaveIdentity":{}}`, "unexpected member"},
+		{"case variant of the signature", tcbPath, `{"tcbInfo":{},"signature":"ab","Signature":"cd"}`, "unexpected member"},
+		{"repeated signed member", tcbPath, `{"tcbInfo":{},"signature":"ab","tcbInfo":{"version":3}}`, "repeats"},
+		{"escaped repeat of the signed member", tcbPath, `{"tcbInfo":{},"signature":"ab","tcbInfo":{}}`, "repeats"},
+		{"repeated signature", tcbPath, `{"tcbInfo":{},"signature":"ab","signature":"cd"}`, "repeats"},
+		{"unrelated member", tcbPath, `{"tcbInfo":{},"signature":"ab","extra":1}`, "unexpected member"},
+		{"qe member in a tcb response", tcbPath, `{"enclaveIdentity":{},"signature":"ab"}`, "unexpected member"},
+		{"no signature", tcbPath, `{"tcbInfo":{}}`, "must contain"},
+		{"no signed member", tcbPath, `{"signature":"ab"}`, "must contain"},
+		{"array", tcbPath, `[{"tcbInfo":{},"signature":"ab"}]`, "not a JSON object"},
+		{"second object", tcbPath, `{"tcbInfo":{},"signature":"ab"}{"TCBINFO":{}}`, "after the JSON object"},
+		{"not json", tcbPath, `tcbInfo`, "parsing"},
+		{"empty", tcbPath, ``, "parsing"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkSignedCollateralBody(tc.path, []byte(tc.body))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The genuine captured collateral plus one unsigned member must fail: the
+// library would verify Intel's signature on the genuine member and then
+// evaluate the unsigned one.
+func TestCapturedTdxPolicyRejectsUnsignedCollateralMember(t *testing.T) {
+	v2, v3 := tdxFixtures(t)
+	cases := []struct {
+		name, urlPart, signed, variant string
+	}{
+		{"tcb info", "/tcb?", "tcbInfo", "TCBINFO"},
+		{"qe identity", "/qe/identity", "enclaveIdentity", "ENCLAVEIDENTITY"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var document v3Attestation
+			if err := json.Unmarshal(v3, &document); err != nil {
+				t.Fatal(err)
+			}
+			changed := 0
+			for i := range document.Collateral[0].Data.Responses {
+				response := &document.Collateral[0].Data.Responses[i]
+				if !strings.Contains(response.URL, tc.urlPart) {
+					continue
+				}
+				genuine, err := base64.StdEncoding.DecodeString(response.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var members map[string]json.RawMessage
+				if err := json.Unmarshal(genuine, &members); err != nil {
+					t.Fatal(err)
+				}
+				if err := checkSignedCollateralBody(strings.SplitN(strings.TrimPrefix(response.URL, "https://api.trustedservices.intel.com"), "?", 2)[0], genuine); err != nil {
+					t.Fatalf("the genuine response must pass: %v", err)
+				}
+				trimmed := strings.TrimRight(string(genuine), " \r\n\t")
+				forged := trimmed[:len(trimmed)-1] + `,"` + tc.variant + `":` + string(members[tc.signed]) + `}`
+				response.Body = base64.StdEncoding.EncodeToString([]byte(forged))
+				changed++
+			}
+			if changed == 0 {
+				t.Fatalf("the fixture has no %s response", tc.name)
+			}
+			forgedDocument, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = verifyCapturedTdxPolicy(v2, forgedDocument, tdxPolicyNow)
+			if err == nil || !strings.Contains(err.Error(), "unexpected member") {
+				t.Fatalf("collateral with an unsigned %s member: err = %v", tc.variant, err)
+			}
+		})
+	}
+}
+
+// go-tdx-guest panics on some quotes whose length fields disagree with the
+// quote size. The router must get an error.
+func TestMalformedQuoteIsAnErrorNotAPanic(t *testing.T) {
+	_, v3 := tdxFixtures(t)
+	var document v3Attestation
+	if err := json.Unmarshal(v3, &document); err != nil {
+		t.Fatal(err)
+	}
+	genuine, err := base64.StdEncoding.DecodeString(document.CPUEvidence.ReportBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := quoteV4(genuine); err != nil {
+		t.Fatalf("the genuine quote must parse: %v", err)
+	}
+	// Offset 632 holds the length of the signed data, after the 48-byte header
+	// and the 584-byte TD body. The other offsets are length fields inside it.
+	panicked := 0
+	for offset := 620; offset+4 <= len(genuine) && offset < 1400; offset++ {
+		for _, value := range [][]byte{{0, 0, 0, 0}, {1, 0, 0, 0}, {0xff, 0xff, 0xff, 0x7f}, {0xff, 0xff, 0xff, 0xff}} {
+			mutated := append([]byte(nil), genuine...)
+			copy(mutated[offset:], value)
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						t.Fatalf("offset %d value %x: panic reached the caller: %v", offset, value, recovered)
+					}
+				}()
+				if _, err := quoteV4(mutated); err != nil && strings.Contains(err.Error(), "panicked") {
+					panicked++
+				}
+			}()
+		}
+	}
+	if panicked == 0 {
+		t.Fatal("no mutation made the library panic, so this test no longer covers the recovery")
+	}
+}
+
 func tdxFixtures(t *testing.T) (string, []byte) {
 	t.Helper()
 	v2Raw, err := os.ReadFile("testdata/tdx-v2.json")
