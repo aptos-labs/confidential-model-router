@@ -181,6 +181,9 @@ func (r *releaseVerifier) verifyWithin(ctx context.Context, host, repo string) (
 	if err != nil {
 		return nil, fmt.Errorf("verifying release attestation of %s@%s: %w", repo, pin.Tag, err)
 	}
+	if err := requirePinnedMeasurement(source, pin); err != nil {
+		return nil, fmt.Errorf("release statement of %s@%s: %w", repo, pin.Tag, err)
+	}
 	if err := verified.Measurement.Equals(source); err != nil {
 		return nil, fmt.Errorf("enclave does not match %s@%s: %w", repo, pin.Tag, err)
 	}

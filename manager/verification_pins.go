@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/tinfoilsh/confidential-model-router/config"
+	legacyattestation "github.com/tinfoilsh/verifier/attestation"
 )
 
 const (
@@ -19,20 +20,31 @@ const (
 // applyBackendPins installs the image's approved releases. The runtime config
 // is not consulted: a hostname update must not be able to approve a new build.
 func applyBackendPins(cfg *config.Config) error {
+	repos, hardware, err := backendPins(cfg)
+	if err != nil {
+		return err
+	}
+	defaultReleaseVerifier.setPins(repos, hardware)
+	return nil
+}
+
+// backendPins reads the approved releases of each repository, with their
+// measurements, and the approved hardware-measurements releases.
+func backendPins(cfg *config.Config) (map[string][]config.ReleasePin, []config.ReleasePin, error) {
 	repos := make(map[string][]config.ReleasePin)
 	for name, model := range cfg.Models {
 		if model.Repo == "" {
 			continue
 		}
-		pins, err := config.ParseReleasePins(model.Releases)
+		pins, err := config.ParseModelPins(model)
 		if err != nil {
-			return fmt.Errorf("model %s: %w", name, err)
+			return nil, nil, fmt.Errorf("model %s: %w", name, err)
 		}
 		if len(pins) == 0 {
-			return fmt.Errorf("model %s has no pinned release", name)
+			return nil, nil, fmt.Errorf("model %s has no pinned release", name)
 		}
 		if previous, ok := repos[model.Repo]; ok && !sameReleasePins(previous, pins) {
-			return fmt.Errorf("model %s pins a different release set for %s", name, model.Repo)
+			return nil, nil, fmt.Errorf("model %s pins a different release set for %s", name, model.Repo)
 		}
 		repos[model.Repo] = pins
 	}
@@ -40,15 +52,14 @@ func applyBackendPins(cfg *config.Config) error {
 	if len(repos) > 0 {
 		pins, err := config.ParseReleasePins(cfg.HardwareMeasurements)
 		if err != nil {
-			return fmt.Errorf("hardware measurements: %w", err)
+			return nil, nil, fmt.Errorf("hardware measurements: %w", err)
 		}
 		if len(pins) == 0 {
-			return fmt.Errorf("hardware measurements pin is required")
+			return nil, nil, fmt.Errorf("hardware measurements pin is required")
 		}
 		hardware = pins
 	}
-	defaultReleaseVerifier.setPins(repos, hardware)
-	return nil
+	return repos, hardware, nil
 }
 
 func sameReleasePins(left, right []config.ReleasePin) bool {
@@ -109,6 +120,25 @@ func (r *releaseVerifier) pinsFor(repo string) (code, hardware []config.ReleaseP
 		return nil, nil, fmt.Errorf("no pinned release for %s", repo)
 	}
 	return code, hardware, nil
+}
+
+// requirePinnedMeasurement checks the measurement of a verified release
+// statement against the image. The signature and the digest pin fix the
+// signer and the artifact that the statement names. They do not fix the
+// measurement values that the statement carries, so the image fixes them.
+// Only the multi-platform statement type is accepted, because the pinned
+// releases use no other type.
+func requirePinnedMeasurement(source *legacyattestation.Measurement, pin config.ReleasePin) error {
+	if source == nil || source.Type != legacyattestation.SnpTdxMultiPlatformV1 || len(source.Registers) != 3 {
+		return errors.New("the statement is not a multi-platform measurement")
+	}
+	if pin.RTMR1 == "" || pin.RTMR2 == "" {
+		return errors.New("the release has no pinned measurements")
+	}
+	if source.Registers[1] != pin.RTMR1 || source.Registers[2] != pin.RTMR2 {
+		return errors.New("RTMR1 and RTMR2 are not the pinned values")
+	}
+	return nil
 }
 
 func findReleasePin(pins []config.ReleasePin, tag, digest string) (config.ReleasePin, bool) {

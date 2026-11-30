@@ -304,3 +304,64 @@ func TestReleasePins(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseMeasurements(t *testing.T) {
+	const digest = "47b4d1472a067966473ecdc0b79d3d92ffb2b9f19b81e92f37171cb961372252"
+	rtmr1, rtmr2 := strings.Repeat("a1", 48), strings.Repeat("b2", 48)
+	model := func(measurements string) string {
+		return "models:\n  glm:\n    repo: aptos-labs/example\n    releases: [v0.0.18@" + digest + ", v0.0.19@" + digest + "]\n" + measurements
+	}
+	entry := func(release, first, second string) string {
+		return "      " + release + ": {rtmr1: " + first + ", rtmr2: " + second + "}\n"
+	}
+	both := "    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2) + entry("v0.0.19@"+digest, rtmr2, rtmr1)
+
+	cfg, err := FromBytes([]byte(model(both)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := ParseModelPins(cfg.Models["glm"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ReleasePin{
+		{Tag: "v0.0.18", Digest: digest, RTMR1: rtmr1, RTMR2: rtmr2},
+		{Tag: "v0.0.19", Digest: digest, RTMR1: rtmr2, RTMR2: rtmr1},
+	}
+	if len(pins) != 2 || pins[0] != want[0] || pins[1] != want[1] {
+		t.Fatalf("pins = %+v", pins)
+	}
+
+	// A runtime config has no measurements. It parses, and it gives no pins.
+	cfg, err = FromBytes([]byte(model("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseModelPins(cfg.Models["glm"]); err == nil || !strings.Contains(err.Error(), "has no pinned measurements") {
+		t.Fatalf("err = %v, want a missing measurement", err)
+	}
+	one := "    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2)
+	cfg, err = FromBytes([]byte(model(one)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseModelPins(cfg.Models["glm"]); err == nil || !strings.Contains(err.Error(), "v0.0.19@"+digest+" has no pinned measurements") {
+		t.Fatalf("err = %v, want a missing measurement for v0.0.19", err)
+	}
+
+	for name, measurements := range map[string]string{
+		"release that is not listed": entry("v0.0.20@"+digest, rtmr1, rtmr2),
+		"tag only":                   entry("v0.0.18", rtmr1, rtmr2),
+		"uppercase register":         entry("v0.0.18@"+digest, strings.ToUpper(rtmr1), rtmr2),
+		"short register":             entry("v0.0.18@"+digest, rtmr1[:64], rtmr2),
+		"long register":              entry("v0.0.18@"+digest, rtmr1, rtmr2+"00"),
+		"missing rtmr2":              "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + "}\n",
+		"empty entry":                "      v0.0.18@" + digest + ": {}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := FromBytes([]byte(model("    measurements:\n" + measurements))); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -101,7 +102,7 @@ func newLegacyFixture() *legacyFixture {
 		},
 	}
 	f.verifier.setPins(
-		map[string][]config.ReleasePin{legacyTestRepo: {{Tag: f.tag, Digest: f.digest}}},
+		map[string][]config.ReleasePin{legacyTestRepo: {{Tag: f.tag, Digest: f.digest, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}}},
 		[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
 	)
 	return f
@@ -247,6 +248,44 @@ func TestLegacyVerificationRejectsUnpinnedRelease(t *testing.T) {
 	}
 	if f.releaseChecks.Load() != 1 {
 		t.Fatalf("unpinned release was sent to sigstore, checks = %d", f.releaseChecks.Load())
+	}
+}
+
+// A statement that names the pinned digest and carries other measurements
+// must not approve a guest that matches those measurements.
+func TestLegacyVerificationRequiresPinnedMeasurements(t *testing.T) {
+	other := strings.Repeat("7", 96)
+	for name, change := range map[string]func(*legacyFixture){
+		"other RTMR1": func(f *legacyFixture) {
+			f.source.Registers[1], f.enclave.Registers[2] = other, other
+		},
+		"other RTMR2": func(f *legacyFixture) {
+			f.source.Registers[2], f.enclave.Registers[3] = other, other
+		},
+		"statement of the guest type": func(f *legacyFixture) {
+			f.source = &legacyattestation.Measurement{Type: legacyattestation.TdxGuestV2, Registers: append([]string(nil), f.enclave.Registers...)}
+		},
+		"statement with one more register": func(f *legacyFixture) {
+			f.source.Registers = append(f.source.Registers, other)
+		},
+		"no statement measurement": func(f *legacyFixture) {
+			f.source = nil
+		},
+		"pin with no measurements": func(f *legacyFixture) {
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {{Tag: f.tag, Digest: f.digest}}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLegacyFixture()
+			change(f)
+			_, err := f.verify(t)
+			if err == nil || !strings.Contains(err.Error(), "release statement of "+legacyTestRepo+"@v0.0.18") {
+				t.Fatalf("err = %v, want a refused release statement", err)
+			}
+		})
 	}
 }
 
@@ -438,6 +477,33 @@ func TestLegacyVerificationHonorsDeadline(t *testing.T) {
 	}
 }
 
+// The image config must start the router: each pinned release needs its
+// measurements.
+func TestImageConfigPinsMeasurements(t *testing.T) {
+	data, err := os.ReadFile("../config.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.FromBytes(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos, hardware, err := backendPins(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repos) == 0 || len(hardware) == 0 {
+		t.Fatalf("the image config pins %d repositories and %d hardware releases", len(repos), len(hardware))
+	}
+	for repo, pins := range repos {
+		for _, pin := range pins {
+			if len(pin.RTMR1) != 96 || len(pin.RTMR2) != 96 {
+				t.Errorf("%s@%s has no measurements", repo, pin.Tag)
+			}
+		}
+	}
+}
+
 func TestBackendPinsAreRequiredToStart(t *testing.T) {
 	repos, catalog := defaultReleaseVerifier.pinSnapshot()
 	t.Cleanup(func() { defaultReleaseVerifier.setPins(repos, catalog) })
@@ -448,6 +514,12 @@ func TestBackendPinsAreRequiredToStart(t *testing.T) {
 	}
 
 	body := fmt.Sprintf("hardware_measurements: [v0.0.47@%s]\nmodels:\n  glm:\n    repo: %s\n    releases: [v0.0.18@%s]\n    enclaves: [h.example]\n", legacyTestHWDigest, legacyTestRepo, legacyTestDigest)
+	_, err = NewEnclaveManager([]byte(body), "https://control.example", "", "", "", "", "", time.Minute, false)
+	if err == nil || !strings.Contains(err.Error(), "has no pinned measurements") {
+		t.Fatalf("err = %v, want a missing measurement pin", err)
+	}
+
+	body += fmt.Sprintf("    measurements:\n      v0.0.18@%s: {rtmr1: %s, rtmr2: %s}\n", legacyTestDigest, legacyTestRTMR1, legacyTestRTMR2)
 	em, err := NewEnclaveManager([]byte(body), "https://control.example", "", "", "", "", "", time.Minute, false)
 	if err != nil {
 		t.Fatal(err)
@@ -455,6 +527,9 @@ func TestBackendPinsAreRequiredToStart(t *testing.T) {
 	pins, hardware, err := defaultReleaseVerifier.pinsFor(legacyTestRepo)
 	if err != nil || len(pins) != 1 || pins[0].Tag != "v0.0.18" || pins[0].Digest != legacyTestDigest || len(hardware) != 1 {
 		t.Fatalf("installed pins = %+v %+v err=%v", pins, hardware, err)
+	}
+	if pins[0].RTMR1 != legacyTestRTMR1 || pins[0].RTMR2 != legacyTestRTMR2 {
+		t.Fatalf("installed measurements = %+v", pins[0])
 	}
 	model, ok := em.GetModel("glm")
 	if !ok || len(model.pinnedReleases) != 1 || em.hardwarePins[0] != "v0.0.47@"+legacyTestHWDigest {

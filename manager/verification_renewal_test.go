@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tinfoilsh/confidential-model-router/config"
 	"github.com/tinfoilsh/tinfoil-go/enclave"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
@@ -428,10 +430,13 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	})
 	pinned := "v0.0.18@" + legacyTestDigest
 	hardware := "v0.0.47@" + legacyTestHWDigest
+	measurements := map[string]config.ReleaseMeasurement{pinned: {RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}}
 	model.pinnedReleases = []string{pinned}
+	model.pinnedMeasurements = maps.Clone(measurements)
 	em.hardwarePins = []string{hardware}
 	replacement := "v9.9.9@" + strings.Repeat("ab", 32)
 	body := fmt.Sprintf("hardware_measurements: [%q]\nmodels:\n  %s:\n    repo: %s\n    releases: [%q]\n    enclaves: [%q]\n", replacement, renewalTestModel, renewalTestRepo, replacement, existing.host)
+	body += fmt.Sprintf("    measurements:\n      %q: {rtmr1: %s, rtmr2: %s}\n", replacement, strings.Repeat("c", 96), strings.Repeat("d", 96))
 	path := t.TempDir() + "/config.yaml"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -442,6 +447,9 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	}
 	if !sameReleaseList(model.pinnedReleases, []string{pinned}) || !sameReleaseList(em.hardwarePins, []string{hardware}) {
 		t.Fatalf("runtime config replaced pins: model=%v hardware=%v", model.pinnedReleases, em.hardwarePins)
+	}
+	if !maps.Equal(model.pinnedMeasurements, measurements) {
+		t.Fatalf("runtime config replaced measurements: %v", model.pinnedMeasurements)
 	}
 	if _, ok := model.configuredHosts[existing.host]; !ok {
 		t.Fatal("ignoring a release pin also dropped the backend")

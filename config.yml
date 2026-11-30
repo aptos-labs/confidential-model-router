@@ -1,8 +1,9 @@
-# Trust anchor baked into the image. Repo pins, release digests, the hardware
-# catalog, and backend credentials are fixed here; a change requires a router
-# release. The backend hostnames listed here are fixed too: UPDATE_CONFIG_URL
-# can remove a listed host and restore it, and cannot add one. Overload and
-# cache-route settings refresh from UPDATE_CONFIG_URL.
+# Trust anchor baked into the image. Repo pins, release digests, release
+# measurements, the hardware catalog, and backend credentials are fixed here;
+# a change requires a router release. The backend hostnames listed here are
+# fixed too: UPDATE_CONFIG_URL can remove a listed host and restore it, and
+# cannot add one. Overload and cache-route settings refresh from
+# UPDATE_CONFIG_URL.
 
 # tinfoilsh/hardware-measurements v0.0.47, the catalog the ATC serves.
 hardware_measurements:
@@ -17,6 +18,14 @@ models:
     # pinned here.
     releases:
       - v0.0.19@8ef040162fbccecf54a7ad2c7602908b9f8535fa307cc092ea7a03bcd84cf2d5
+    # RTMR1 and RTMR2 that the signed statement of each release must carry.
+    # Take the values from the release attestation (predicate.tdx_measurement
+    # in `gh api repos/<repo>/attestations/sha256:<digest>`), and compare
+    # them with a running guest of that release, before you pin a release.
+    measurements:
+      v0.0.19@8ef040162fbccecf54a7ad2c7602908b9f8535fa307cc092ea7a03bcd84cf2d5:
+        rtmr1: a787299fe2e84295a406dde367abac5b40128c1e13aa81dfde4a5c2e39682e45cde7bb84cefc7f33f25ac645fc265030
+        rtmr2: 8781b531d0a5df797aa90e7d174586d645fdd14ccdc3f2098cbf8f38c68e7b8052cdf8fb366a73a16a1208d07123d2c7
     backend_auth_env: GLM_BACKEND_API_KEY
     enclaves:
       - host1.inference.aptoslabs.com
@@ -38,6 +47,10 @@ models:
     # The host boots Intel TDX module 2.0.20 (see acceptedMrSeams).
     releases:
       - v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6
+    measurements:
+      v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6:
+        rtmr1: a787299fe2e84295a406dde367abac5b40128c1e13aa81dfde4a5c2e39682e45cde7bb84cefc7f33f25ac645fc265030
+        rtmr2: 37b3770ad9bce6d41815917b65e960f9d6572ea0c3b91fd70c9b51da871b48d4e9bbd3d44c3e104323cfa1e13ec7c07e
     backend_auth_env: KIMI_BACKEND_API_KEY
     enclaves:
       - host2.inference.aptoslabs.com
