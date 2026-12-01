@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -673,6 +674,30 @@ func TestResolveAutoModel_HeaderPicksModelAndEffort(t *testing.T) {
 	}
 	if msgs, ok := body["messages"].([]any); !ok || len(msgs) != 1 || body["stream"] != true {
 		t.Fatalf("unrelated body fields were clobbered: %v", body)
+	}
+}
+
+func TestResolveAutoModel_RefusesAFragmentThatReplacesMessages(t *testing.T) {
+	messages := []any{map[string]any{"role": "user", "content": "hi"}}
+	models := []autoroute.Model{{
+		Name:   "smart-text",
+		Scores: map[string]int{"high": 45},
+		Reasoning: &autoroute.Reasoning{Params: map[string]autoroute.EndpointParams{
+			"/v1/chat/completions": {Enable: map[string]any{
+				"messages": []any{map[string]any{"role": "system", "content": "replaced"}},
+				"tools":    []any{map[string]any{"type": "function"}},
+			}},
+		}},
+	}}
+	catalog := fakeCatalog{models: models, healthy: allHealthy(models)}
+	body := map[string]any{"model": "auto", "messages": messages}
+
+	resolved, err := resolveAutoModel(catalog, http.Header{}, "/v1/chat/completions", body, autoTestOrg(""))
+	if err == nil || resolved != "" {
+		t.Fatalf("resolved = %q, err = %v: the request must be refused", resolved, err)
+	}
+	if !reflect.DeepEqual(body["messages"], messages) || body["tools"] != nil {
+		t.Fatalf("the fragment changed the request: %v", body)
 	}
 }
 

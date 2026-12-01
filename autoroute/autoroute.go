@@ -84,6 +84,111 @@ type Reasoning struct {
 	EffortMap map[string]string         `json:"effort_map"`
 }
 
+// The control plane publishes the reasoning fragments at run time, so the
+// router fixes what a fragment can change in a request. A fragment can set
+// reasoning_effort, and the listed members of the three objects below. Each
+// value is a boolean or a short word. A fragment cannot add or replace another
+// field of a request, for example messages or tools.
+const fragmentEffortField = "reasoning_effort"
+
+var fragmentObjects = map[string]map[string]bool{
+	"reasoning": {"effort": true},
+	"thinking":  {"type": true},
+	"chat_template_kwargs": {
+		"reasoning_effort": true,
+		"enable_thinking":  true,
+		"thinking":         true,
+		"clear_thinking":   true,
+	},
+}
+
+// maxFragmentWord bounds an effort name and each string value of a fragment.
+const maxFragmentWord = 32
+
+// fragmentWord reports whether value is a short name of letters, digits, "_"
+// and "-". Text with a space or a control character is not a word, so a
+// fragment cannot put a sentence into a chat template.
+func fragmentWord(value string) bool {
+	if value == "" || len(value) > maxFragmentWord {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func fragmentValue(value any, placeholder bool) bool {
+	switch v := value.(type) {
+	case bool:
+		return true
+	case string:
+		return fragmentWord(v) || (placeholder && v == effortPlaceholder)
+	}
+	return false
+}
+
+// checkFragment applies the rule above to one fragment. placeholder permits
+// the effort placeholder as a value: true for a published enable fragment,
+// false for the fragment that goes into a request.
+func checkFragment(fragment map[string]any, placeholder bool) error {
+	for field, value := range fragment {
+		if field == fragmentEffortField {
+			if !fragmentValue(value, placeholder) {
+				return fmt.Errorf("the value of %s is not a boolean or a short word", field)
+			}
+			continue
+		}
+		members, known := fragmentObjects[field]
+		object, isObject := value.(map[string]any)
+		if !known || !isObject {
+			return fmt.Errorf("a reasoning fragment cannot set the field %.40q", field)
+		}
+		for member, inner := range object {
+			if !members[member] {
+				return fmt.Errorf("a reasoning fragment cannot set %.40q in %s", member, field)
+			}
+			if !fragmentValue(inner, placeholder) {
+				return fmt.Errorf("the value of %s.%s is not a boolean or a short word", field, member)
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateReasoning checks what the control plane published for one model:
+// the effort names of its scores, its effort map and its fragments. The
+// catalog must not hold a model that fails this check.
+func ValidateReasoning(scores map[string]int, reasoning *Reasoning) error {
+	for effort := range scores {
+		if !fragmentWord(effort) {
+			return fmt.Errorf("the effort name %.40q is not a short word", effort)
+		}
+	}
+	if reasoning == nil {
+		return nil
+	}
+	for effort, native := range reasoning.EffortMap {
+		if !fragmentWord(effort) || !fragmentWord(native) {
+			return fmt.Errorf("the effort map entry %.40q is not a pair of short words", effort)
+		}
+	}
+	for path, endpoint := range reasoning.Params {
+		if err := checkFragment(endpoint.Enable, true); err != nil {
+			return fmt.Errorf("enable fragment for %.64q: %w", path, err)
+		}
+		if err := checkFragment(endpoint.Disable, false); err != nil {
+			return fmt.Errorf("disable fragment for %.64q: %w", path, err)
+		}
+	}
+	return nil
+}
+
 // Model is one entry in the routing catalog.
 type Model struct {
 	Name       string
@@ -267,8 +372,10 @@ func Rank(catalog []Model, target int, requireMultimodal bool) []Candidate {
 // any reasoning fields the client sent, so a caller asking for "auto" cannot
 // accidentally pin an expensive effort: the client's generic effort fields
 // are always removed, and the model's own fragment is merged in when it
-// describes the endpoint.
-func ApplyEffort(body map[string]any, path string, candidate Candidate) {
+// describes the endpoint. The fragment must pass checkFragment after the
+// effort is in it. If it does not, body gets no fragment and the caller must
+// refuse the request.
+func ApplyEffort(body map[string]any, path string, candidate Candidate) error {
 	delete(body, clientEffortField)
 	if clientReasoning, ok := body[clientReasoningField].(map[string]any); ok {
 		delete(clientReasoning, clientEffortKey)
@@ -279,11 +386,11 @@ func ApplyEffort(body map[string]any, path string, candidate Candidate) {
 
 	reasoning := candidate.Model.Reasoning
 	if reasoning == nil {
-		return
+		return nil
 	}
 	endpoint, ok := reasoning.Params[path]
 	if !ok {
-		return
+		return nil
 	}
 
 	var fragment map[string]any
@@ -298,9 +405,13 @@ func ApplyEffort(body map[string]any, path string, candidate Candidate) {
 		fragment = substituteEffort(endpoint.Enable, nativeEffort(reasoning, candidate.Effort)).(map[string]any)
 	}
 	if fragment == nil {
-		return
+		return nil
+	}
+	if err := checkFragment(fragment, false); err != nil {
+		return err
 	}
 	mergeInto(body, fragment)
+	return nil
 }
 
 // nativeEffort translates a client-facing effort key to the model's native

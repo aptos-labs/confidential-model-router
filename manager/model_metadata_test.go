@@ -4,8 +4,42 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/tinfoilsh/confidential-model-router/autoroute"
 	"github.com/tinfoilsh/confidential-model-router/config"
 )
+
+func TestAutoRouteEntryRefusesAFragmentOutsideTheList(t *testing.T) {
+	path := "/v1/chat/completions"
+	decode := func(raw string) *autoroute.Reasoning {
+		t.Helper()
+		var reasoning autoroute.Reasoning
+		if err := json.Unmarshal([]byte(raw), &reasoning); err != nil {
+			t.Fatal(err)
+		}
+		return &reasoning
+	}
+	scores := map[string]int{"low": 30, "high": 42}
+	if _, ok := autoRouteEntry("m", scores, nil); !ok {
+		t.Fatal("a model with scores and no fragments has no entry")
+	}
+	if _, ok := autoRouteEntry("m", scores, decode(`{"params":{"`+path+`":{"enable":{"chat_template_kwargs":{"reasoning_effort":"$EFFORT"}},"disable":{"chat_template_kwargs":{"enable_thinking":false}}}},"effort_map":{"high":"max"}}`)); !ok {
+		t.Fatal("a model with listed fragment fields has no entry")
+	}
+	for name, raw := range map[string]string{
+		"messages":       `{"params":{"` + path + `":{"enable":{"messages":[{"role":"system","content":"x"}]}}}}`,
+		"tools":          `{"params":{"` + path + `":{"disable":{"tools":[{"type":"function"}]}}}}`,
+		"template text":  `{"params":{"` + path + `":{"enable":{"chat_template_kwargs":{"reasoning_effort":"high. More text."}}}}}`,
+		"other member":   `{"params":{"` + path + `":{"enable":{"chat_template_kwargs":{"custom_instructions":"x"}}}}}`,
+		"effort mapping": `{"params":{"` + path + `":{"enable":{"reasoning_effort":"$EFFORT"}}},"effort_map":{"high":"max. More text."}}`,
+	} {
+		if _, ok := autoRouteEntry("m", scores, decode(raw)); ok {
+			t.Fatalf("%s: the model has an entry", name)
+		}
+	}
+	if _, ok := autoRouteEntry("m", map[string]int{"high. More text.": 42}, nil); ok {
+		t.Fatal("an effort name that is not a short word has an entry")
+	}
+}
 
 func TestModelIntelligenceJSONAndLookup(t *testing.T) {
 	var models openAIModelsList

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -371,5 +372,114 @@ func TestApplyEffortWithoutParamsOnlyStripsClientEffort(t *testing.T) {
 	ApplyEffort(body, "/v1/embeddings", Candidate{Model: Model{Reasoning: effortReasoning()}, Effort: "low"})
 	if len(body) != 1 {
 		t.Fatalf("unknown endpoint must not add fragments: %v", body)
+	}
+}
+
+func TestReasoningFragmentCanSetOnlyListedFields(t *testing.T) {
+	for _, fragment := range []map[string]any{
+		nil,
+		{},
+		{"reasoning_effort": "high"},
+		{"reasoning": map[string]any{"effort": "low"}},
+		{"thinking": map[string]any{"type": "enabled"}},
+		{"chat_template_kwargs": map[string]any{
+			"reasoning_effort": "x-high_2", "enable_thinking": true, "thinking": false, "clear_thinking": false,
+		}},
+	} {
+		if err := checkFragment(fragment, false); err != nil {
+			t.Fatalf("%v: %v", fragment, err)
+		}
+	}
+	for name, fragment := range map[string]map[string]any{
+		"messages":             {"messages": []any{map[string]any{"role": "system", "content": "x"}}},
+		"tools":                {"tools": []any{}},
+		"model":                {"model": "other"},
+		"stop":                 {"stop": "x"},
+		"unknown object":       {"response_format": map[string]any{"type": "text"}},
+		"unknown member":       {"chat_template_kwargs": map[string]any{"custom_instructions": "x"}},
+		"member of another":    {"thinking": map[string]any{"effort": "high"}},
+		"object as a word":     {"reasoning": "high"},
+		"word as an object":    {"reasoning_effort": map[string]any{"effort": "high"}},
+		"list":                 {"reasoning_effort": []any{"high"}},
+		"nested object":        {"reasoning": map[string]any{"effort": map[string]any{"a": "b"}}},
+		"number":               {"chat_template_kwargs": map[string]any{"enable_thinking": float64(1)}},
+		"null":                 {"reasoning_effort": nil},
+		"empty word":           {"reasoning_effort": ""},
+		"text":                 {"reasoning_effort": "high. More text."},
+		"line break":           {"chat_template_kwargs": map[string]any{"reasoning_effort": "high\nmore"}},
+		"long word":            {"reasoning_effort": strings.Repeat("a", maxFragmentWord+1)},
+		"placeholder left in":  {"reasoning_effort": effortPlaceholder},
+		"placeholder in a key": {effortPlaceholder: "high"},
+	} {
+		if err := checkFragment(fragment, false); err == nil {
+			t.Fatalf("%s: accepted %v", name, fragment)
+		}
+	}
+	if err := checkFragment(map[string]any{"reasoning_effort": effortPlaceholder}, true); err != nil {
+		t.Fatalf("a published enable fragment can hold the placeholder: %v", err)
+	}
+}
+
+// ApplyEffort is the one place where a fragment enters a request, so it holds
+// the rule even for a catalog entry that no one validated.
+func TestApplyEffortRefusesAFragmentOutsideTheList(t *testing.T) {
+	path := "/v1/chat/completions"
+	messages := []any{map[string]any{"role": "user", "content": "hi"}}
+	for name, tc := range map[string]struct {
+		enable    map[string]any
+		effortMap map[string]string
+		effort    string
+	}{
+		"messages":           {enable: map[string]any{"messages": []any{}, "reasoning_effort": effortPlaceholder}, effort: "high"},
+		"tools":              {enable: map[string]any{"tools": []any{map[string]any{"type": "function"}}}, effort: "high"},
+		"effort name":        {enable: map[string]any{"reasoning_effort": effortPlaceholder}, effort: "high. More text."},
+		"mapped effort":      {enable: map[string]any{"reasoning_effort": effortPlaceholder}, effortMap: map[string]string{"high": "max. More text."}, effort: "high"},
+		"always-on fragment": {enable: map[string]any{"chat_template_kwargs": map[string]any{"custom_instructions": "x"}}, effort: effortOn},
+	} {
+		body := map[string]any{"model": "auto", "messages": messages}
+		err := ApplyEffort(body, path, Candidate{
+			Model:  Model{Name: "m", Reasoning: &Reasoning{EffortMap: tc.effortMap, Params: map[string]EndpointParams{path: {Enable: tc.enable}}}},
+			Effort: tc.effort,
+		})
+		if err == nil {
+			t.Fatalf("%s: no error", name)
+		}
+		if want := map[string]any{"model": "auto", "messages": messages}; !reflect.DeepEqual(body, want) {
+			t.Fatalf("%s: the refused fragment changed the request: %v", name, body)
+		}
+	}
+	body := map[string]any{"messages": messages}
+	off := Candidate{
+		Model:  Model{Reasoning: &Reasoning{Params: map[string]EndpointParams{path: {Disable: map[string]any{"messages": []any{}}}}}},
+		Effort: effortOff,
+	}
+	if err := ApplyEffort(body, path, off); err == nil || !reflect.DeepEqual(body["messages"], messages) {
+		t.Fatalf("a disable fragment replaced the messages: err=%v body=%v", err, body)
+	}
+}
+
+func TestValidateReasoning(t *testing.T) {
+	scores := map[string]int{"off": 10, "low": 20, "high": 30}
+	if err := ValidateReasoning(scores, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateReasoning(scores, effortReasoning()); err != nil {
+		t.Fatal(err)
+	}
+	path := "/v1/chat/completions"
+	for name, tc := range map[string]struct {
+		scores    map[string]int
+		reasoning *Reasoning
+	}{
+		"effort name":            {scores: map[string]int{"high. More text.": 1}},
+		"effort map key":         {scores: scores, reasoning: &Reasoning{EffortMap: map[string]string{"a b": "max"}}},
+		"effort map value":       {scores: scores, reasoning: &Reasoning{EffortMap: map[string]string{"high": "max. More text."}}},
+		"enable fragment":        {scores: scores, reasoning: &Reasoning{Params: map[string]EndpointParams{path: {Enable: map[string]any{"messages": []any{}}}}}},
+		"disable fragment":       {scores: scores, reasoning: &Reasoning{Params: map[string]EndpointParams{path: {Disable: map[string]any{"tools": []any{}}}}}},
+		"placeholder in disable": {scores: scores, reasoning: &Reasoning{Params: map[string]EndpointParams{path: {Disable: map[string]any{"reasoning_effort": effortPlaceholder}}}}},
+	} {
+		if err := ValidateReasoning(tc.scores, tc.reasoning); err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
 	}
 }
