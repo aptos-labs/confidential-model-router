@@ -341,6 +341,34 @@ func TestReleaseMeasurements(t *testing.T) {
 	if pins[0].Equal(pins[1]) || pins[0].Equal(ReleasePin{Tag: "v0.0.18", Digest: digest, RTMR1: rtmr1, RTMR2: rtmr2}) {
 		t.Fatal("Equal ignores a measurement")
 	}
+	// The order of the platforms does not count. Their values do.
+	reversed := want[1]
+	reversed.Platforms = []PlatformMeasurement{want[1].Platforms[1], want[1].Platforms[0]}
+	if !pins[1].Equal(reversed) || !reversed.Equal(pins[1]) {
+		t.Fatal("Equal depends on the order of the platforms")
+	}
+	replaced := want[1]
+	replaced.Platforms = []PlatformMeasurement{want[1].Platforms[0], {MRTD: mrtd, RTMR0: rtmr2}}
+	if pins[1].Equal(replaced) || replaced.Equal(pins[1]) {
+		t.Fatal("Equal ignores a platform value")
+	}
+
+	// Both releases have a correct entry here, so only the check of the
+	// key refuses the third entry.
+	for name, extra := range map[string]string{
+		"release that is not listed": entry("v0.0.20@"+digest, rtmr1, rtmr2, one),
+		"tag only":                   entry("v0.0.18", rtmr1, rtmr2, one),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := FromBytes([]byte(model(both + extra)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseModelPins(cfg.Models["glm"]); err == nil || !strings.Contains(err.Error(), "is not a listed release") {
+				t.Fatalf("err = %v, want an entry that names no listed release", err)
+			}
+		})
+	}
 
 	// A config with no measurements parses, and it gives no pins.
 	cfg, err = FromBytes([]byte(model("")))
@@ -362,22 +390,20 @@ func TestReleaseMeasurements(t *testing.T) {
 	// the same block still parses: its measurements are not read.
 	good := entry("v0.0.19@"+digest, rtmr2, rtmr1, one)
 	for name, measurements := range map[string]string{
-		"release that is not listed": entry("v0.0.20@"+digest, rtmr1, rtmr2, one),
-		"tag only":                   entry("v0.0.18", rtmr1, rtmr2, one),
-		"uppercase rtmr1":            entry("v0.0.18@"+digest, strings.ToUpper(rtmr1), rtmr2, one),
-		"short rtmr1":                entry("v0.0.18@"+digest, rtmr1[:64], rtmr2, one),
-		"long rtmr2":                 entry("v0.0.18@"+digest, rtmr1, rtmr2+"00", one),
-		"missing rtmr2":              "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + ", platforms: " + one + "}\n",
-		"missing platforms":          "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
-		"empty platforms":            entry("v0.0.18@"+digest, rtmr1, rtmr2, "[]"),
-		"missing mrtd":               entry("v0.0.18@"+digest, rtmr1, rtmr2, "[{rtmr0: "+rtmr0+"}]"),
-		"missing rtmr0":              entry("v0.0.18@"+digest, rtmr1, rtmr2, "[{mrtd: "+mrtd+"}]"),
-		"short mrtd":                 entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd[:64], rtmr0)+"]"),
-		"uppercase rtmr0":            entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, strings.ToUpper(rtmr0))+"]"),
-		"bad second platform":        entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, rtmr0)+", "+platform(mrtd, "")+"]"),
-		"platform listed two times":  entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, rtmr0)+", "+platform(mrtd, rtmr0)+"]"),
-		"old form with one pair":     "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
-		"empty entry":                "      v0.0.18@" + digest + ": {}\n",
+		"uppercase rtmr1":           entry("v0.0.18@"+digest, strings.ToUpper(rtmr1), rtmr2, one),
+		"short rtmr1":               entry("v0.0.18@"+digest, rtmr1[:64], rtmr2, one),
+		"long rtmr2":                entry("v0.0.18@"+digest, rtmr1, rtmr2+"00", one),
+		"missing rtmr2":             "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + ", platforms: " + one + "}\n",
+		"missing platforms":         "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"empty platforms":           entry("v0.0.18@"+digest, rtmr1, rtmr2, "[]"),
+		"missing mrtd":              entry("v0.0.18@"+digest, rtmr1, rtmr2, "[{rtmr0: "+rtmr0+"}]"),
+		"missing rtmr0":             entry("v0.0.18@"+digest, rtmr1, rtmr2, "[{mrtd: "+mrtd+"}]"),
+		"short mrtd":                entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd[:64], rtmr0)+"]"),
+		"uppercase rtmr0":           entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, strings.ToUpper(rtmr0))+"]"),
+		"bad second platform":       entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, rtmr0)+", "+platform(mrtd, "")+"]"),
+		"platform listed two times": entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, rtmr0)+", "+platform(mrtd, rtmr0)+"]"),
+		"old form with one pair":    "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"empty entry":               "      v0.0.18@" + digest + ": {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := FromBytes([]byte(model("    measurements:\n" + measurements + good)))

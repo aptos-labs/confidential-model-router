@@ -19,10 +19,22 @@ type ReleasePin struct {
 }
 
 // Equal reports if two pins approve the same build with the same measurements.
+// The order of the platforms does not count. validateMeasurements refuses a
+// platform that is listed two times, so equal length and containment are
+// enough.
 func (p ReleasePin) Equal(other ReleasePin) bool {
-	return p.Tag == other.Tag && p.Digest == other.Digest &&
-		p.RTMR1 == other.RTMR1 && p.RTMR2 == other.RTMR2 &&
-		slices.Equal(p.Platforms, other.Platforms)
+	if p.Tag != other.Tag || p.Digest != other.Digest || p.RTMR1 != other.RTMR1 || p.RTMR2 != other.RTMR2 {
+		return false
+	}
+	if len(p.Platforms) != len(other.Platforms) {
+		return false
+	}
+	for _, platform := range p.Platforms {
+		if !slices.Contains(other.Platforms, platform) {
+			return false
+		}
+	}
+	return true
 }
 
 // PlatformMeasurement is the MRTD and RTMR0 pair of one firmware and VM shape,

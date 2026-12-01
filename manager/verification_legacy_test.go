@@ -365,7 +365,25 @@ func TestLegacyVerificationRequiresPinnedPlatform(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "guest of "+legacyTestRepo+"@v0.0.18") {
 				t.Fatalf("err = %v, want a refused guest", err)
 			}
+			// The refusal names the two observed values, so that an
+			// operator can find the cause.
+			want := fmt.Sprintf("MRTD %q and RTMR0 %q", f.enclave.Registers[0], f.enclave.Registers[1])
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want it to name %s", err, want)
+			}
 		})
+	}
+
+	// The pair needs no catalog entry for a refusal with its values, and a
+	// value of any length is cut.
+	f := newLegacyFixture()
+	f.enclave.Registers[0], f.enclave.Registers[1] = strings.Repeat("a", 4096), strings.Repeat("b", 4096)
+	_, err := f.verify(t)
+	if err == nil || !strings.Contains(err.Error(), "guest of "+legacyTestRepo+"@v0.0.18") {
+		t.Fatalf("err = %v, want a refused guest", err)
+	}
+	if len(err.Error()) > 512 || !strings.Contains(err.Error(), strings.Repeat("a", 96)) || strings.Contains(err.Error(), strings.Repeat("a", 97)) {
+		t.Fatalf("the refusal does not cut a long value to 96 characters: %d bytes", len(err.Error()))
 	}
 }
 
