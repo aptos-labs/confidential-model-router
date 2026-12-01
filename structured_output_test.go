@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestStructuredOutputParam(t *testing.T) {
 	cases := []struct {
@@ -24,13 +27,7 @@ func TestStructuredOutputParam(t *testing.T) {
 		{"null tool choice", `{"tool_choice":null}`, ""},
 		{"tool choice required", `{"tool_choice":"required"}`, "tool_choice"},
 		{"named tool", `{"tool_choice":{"type":"function","function":{"name":"f"}}}`, "tool_choice"},
-		{"plain tools", `{"tools":[{"type":"function","function":{"name":"f"}}],"tool_choice":"auto"}`, ""},
-		{"strict false", `{"tools":[{"type":"function","function":{"name":"f","strict":false}}]}`, ""},
-		{"strict null", `{"tools":[{"type":"function","function":{"name":"f","strict":null}}]}`, ""},
-		{"strict tool", `{"tools":[{"type":"function","function":{"name":"f"}},{"type":"function","function":{"name":"g","strict":true}}],"tool_choice":"auto"}`, "tools"},
-		{"strict as text", `{"tools":[{"type":"function","function":{"name":"f","strict":"true"}}]}`, "tools"},
-		{"strict as number", `{"tools":[{"type":"function","function":{"name":"f","strict":1}}]}`, "tools"},
-		{"malformed tools", `{"tools":["f",{"function":"g"}]}`, ""},
+		{"strict tool", `{"tools":[{"type":"function","function":{"name":"f","strict":true}}],"tool_choice":"auto"}`, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -40,6 +37,39 @@ func TestStructuredOutputParam(t *testing.T) {
 			}
 			if got := structuredOutputParam(body); got != tc.want {
 				t.Fatalf("structuredOutputParam(%s) = %q, want %q", tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStripToolStrict(t *testing.T) {
+	cases := []struct {
+		name, body, want string
+		stripped         bool
+	}{
+		{"no tools", `{"model":"m"}`, `{"model":"m"}`, false},
+		{"tools without strict", `{"tools":[{"type":"function","function":{"name":"f"}}]}`, `{"tools":[{"function":{"name":"f"},"type":"function"}]}`, false},
+		{"strict true", `{"tools":[{"type":"function","function":{"name":"f","strict":true}}]}`, `{"tools":[{"function":{"name":"f"},"type":"function"}]}`, true},
+		{"strict as text and number", `{"tools":[{"function":{"name":"f","strict":"true"}},{"function":{"name":"g","strict":1}}]}`, `{"tools":[{"function":{"name":"f"}},{"function":{"name":"g"}}]}`, true},
+		{"strict false", `{"tools":[{"function":{"name":"f","strict":false}}]}`, `{"tools":[{"function":{"name":"f"}}]}`, true},
+		{"strict outside function", `{"tools":[{"strict":true,"function":{"name":"f"}}]}`, `{"tools":[{"function":{"name":"f"},"strict":true}]}`, false},
+		{"malformed tools", `{"tools":["f",{"function":"g"}]}`, `{"tools":["f",{"function":"g"}]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := decodeJSONBody([]byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stripToolStrict(body); got != tc.stripped {
+				t.Fatalf("stripToolStrict = %v, want %v", got, tc.stripped)
+			}
+			out, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(out) != tc.want {
+				t.Fatalf("body = %s, want %s", out, tc.want)
 			}
 		})
 	}

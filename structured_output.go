@@ -3,10 +3,8 @@ package main
 // structuredOutputParam returns the request parameter that asks the engine
 // for structured output, or "" when the request asks for none. vLLM turns
 // structured output on for a response_format other than "text", for
-// structured_outputs, for a tool_choice that forces a tool call ("required"
-// or a named function), and for a tool whose function sets strict. vLLM's
-// request validation reads values such as "true" or 1 as a true strict, so
-// any strict other than false or null counts. A null value asks for nothing.
+// structured_outputs, and for a tool_choice that forces a tool call
+// ("required" or a named function). A null value asks for nothing.
 func structuredOutputParam(body map[string]any) string {
 	if format, ok := body["response_format"]; ok && format != nil {
 		if object, isObject := format.(map[string]any); !isObject || object["type"] != "text" {
@@ -25,14 +23,24 @@ func structuredOutputParam(body map[string]any) string {
 	default:
 		return "tool_choice"
 	}
-	if tools, ok := body["tools"].([]any); ok {
-		for _, tool := range tools {
-			entry, _ := tool.(map[string]any)
-			function, _ := entry["function"].(map[string]any)
-			if strict, set := function["strict"]; set && strict != nil && strict != false {
-				return "tools"
-			}
+	return ""
+}
+
+// stripToolStrict removes "strict" from the function of each tool and reports
+// whether it removed one. vLLM also turns structured output on for a tool
+// whose function sets strict, and its request validation reads values such as
+// "true" or 1 as true. Without strict, the tool call still works, but the
+// engine does not enforce the argument schema.
+func stripToolStrict(body map[string]any) bool {
+	tools, _ := body["tools"].([]any)
+	stripped := false
+	for _, tool := range tools {
+		entry, _ := tool.(map[string]any)
+		function, _ := entry["function"].(map[string]any)
+		if _, set := function["strict"]; set {
+			delete(function, "strict")
+			stripped = true
 		}
 	}
-	return ""
+	return stripped
 }

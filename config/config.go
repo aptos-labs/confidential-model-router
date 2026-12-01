@@ -67,8 +67,9 @@ type Model struct {
 	Measurements map[string]ReleaseMeasurement `yaml:"measurements,omitempty"`
 
 	// RefuseStructuredOutput makes the router refuse each request for this
-	// model that asks for structured output. It is read from the image's
-	// config only, so a runtime config cannot turn it off.
+	// model that asks for structured output, and remove "strict" from its
+	// tools. It is read from the image's config only, so a runtime config
+	// cannot turn it off.
 	RefuseStructuredOutput bool `yaml:"refuse_structured_output,omitempty"`
 }
 

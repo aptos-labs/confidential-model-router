@@ -966,10 +966,15 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					return
 				}
 				// Before admission, so that a refused request costs no quota.
-				if param := structuredOutputParam(body); param != "" && servedModel.RefusesStructuredOutput() {
-					manager.StructuredOutputRefusalsTotal.WithLabelValues(modelName, param).Inc()
-					writeError(w, manager.ErrInvalidRequest.WithParam(param).WithMessage(manager.ErrMsgStructuredOutputUnsupported, modelName, param))
-					return
+				if servedModel.RefusesStructuredOutput() {
+					if param := structuredOutputParam(body); param != "" {
+						manager.StructuredOutputRefusalsTotal.WithLabelValues(modelName, param).Inc()
+						writeError(w, manager.ErrInvalidRequest.WithParam(param).WithMessage(manager.ErrMsgStructuredOutputUnsupported, modelName, param))
+						return
+					}
+					if stripToolStrict(body) {
+						manager.ToolStrictStrippedTotal.WithLabelValues(modelName).Inc()
+					}
 				}
 				if !admit() {
 					return

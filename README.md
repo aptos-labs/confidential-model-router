@@ -118,12 +118,16 @@ these fields. The error's `param` names the field.
 - `response_format` with a type other than `text`
 - `structured_outputs`
 - `tool_choice` set to `required` or to a named function
-- `tools` with a function that sets `strict` to a value other than `false` or `null`
 
 The check runs before admission, so a refused request costs no quota.
 `router_structured_output_refusals_total{model,param}` counts the refused requests. A request for
-`model: "auto"` that sets one of these fields skips the models that refuse it. The setting is read
-from the image's config only. A runtime config cannot change it.
+`model: "auto"` that sets one of these fields skips the models that refuse it.
+
+For these models the router also removes `strict` from the `function` of each tool. The tool call
+still works, but the argument schema is not enforced. `router_tool_strict_stripped_total{model}`
+counts these requests.
+
+The setting is read from the image's config only. A runtime config cannot change it.
 
 ## Reporting Vulnerabilities
 

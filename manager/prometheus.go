@@ -174,6 +174,16 @@ var (
 		[]string{"model", "param"},
 	)
 
+	// ToolStrictStrippedTotal counts the requests whose tools lost "strict"
+	// because their model sets refuse_structured_output.
+	ToolStrictStrippedTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "router_tool_strict_stripped_total",
+			Help: "Requests whose tools lost strict because their model refuses structured output, by model",
+		},
+		[]string{"model"},
+	)
+
 	// AutoRouteDecisionsTotal tracks which model and effort model "auto" resolved to
 	AutoRouteDecisionsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{

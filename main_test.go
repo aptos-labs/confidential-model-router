@@ -780,6 +780,14 @@ func TestResolveAutoModel_StructuredOutputSkipsRefusingModels(t *testing.T) {
 		t.Fatalf("plain request: resolved = %q, %v; want smart-text", resolved, err)
 	}
 
+	strictTools := map[string]any{"model": "auto", "tools": []any{
+		map[string]any{"type": "function", "function": map[string]any{"name": "f", "strict": true}},
+	}}
+	resolved, err = resolveAutoModel(catalog, header, "/v1/chat/completions", strictTools, autoTestOrg(""))
+	if err != nil || resolved != "smart-text" {
+		t.Fatalf("strict tools: resolved = %q, %v; want smart-text, which removes strict", resolved, err)
+	}
+
 	structured := map[string]any{"model": "auto", "response_format": map[string]any{"type": "json_object"}}
 	resolved, err = resolveAutoModel(catalog, header, "/v1/chat/completions", structured, autoTestOrg(""))
 	if err != nil || resolved != "smart-vision" {

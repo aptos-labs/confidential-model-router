@@ -17,7 +17,7 @@ import (
 
 // A refused request gets a 400 that names the field. It reaches neither
 // admission nor a backend. Other requests for the model and the same request
-// for another model are forwarded.
+// for another model are forwarded. Tools reach the model without strict.
 func TestAdmissionHandlerRefusesStructuredOutput(t *testing.T) {
 	var admissions atomic.Int64
 	forwarded := make(chan []byte, 8)
@@ -77,5 +77,37 @@ func TestAdmissionHandlerRefusesStructuredOutput(t *testing.T) {
 		if body["response_format"] == nil {
 			t.Fatalf("%s: response_format was not forwarded: %v", tc.model, body)
 		}
+	}
+
+	strictTools := `{"model":%q,"messages":[],"tools":[{"type":"function","function":{"name":"f","strict":true}}]}`
+	stripped := manager.ToolStrictStrippedTotal.WithLabelValues(admissionTestModel)
+	before := testutil.ToFloat64(stripped)
+	for _, tc := range []struct {
+		model string
+		keeps bool
+	}{{admissionTestModel, false}, {"open-model", true}} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, admissionRequest("/v1/chat/completions", fmt.Sprintf(strictTools, tc.model), "tk_test"))
+		handler.client.refreshes.Wait()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s strict tools: HTTP %d: %s", tc.model, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Tools []struct {
+				Function map[string]any `json:"function"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(<-forwarded, &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Tools) != 1 || body.Tools[0].Function["name"] != "f" {
+			t.Fatalf("%s: forwarded tools %+v", tc.model, body.Tools)
+		}
+		if _, kept := body.Tools[0].Function["strict"]; kept != tc.keeps {
+			t.Fatalf("%s: forwarded tools %+v, strict kept = %v, want %v", tc.model, body.Tools, kept, tc.keeps)
+		}
+	}
+	if got := testutil.ToFloat64(stripped) - before; got != 1 {
+		t.Fatalf("strip counter grew by %v, want 1", got)
 	}
 }
