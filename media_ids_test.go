@@ -91,15 +91,21 @@ func TestScopeMediaIDsCoversEachRequestShape(t *testing.T) {
 	reasoning := `{"type":"prompt_embeds","image_url":null,"uuid":"img-1"}`
 	message := `{"role":"user","content":[` + part + `]}`
 	for name, body := range map[string]string{
-		"chat content":            `{"messages":[` + message + `]}`,
-		"chat reasoning":          `{"messages":[{"role":"user","content":"x","reasoning":` + reasoning + `}]}`,
-		"chat reasoning_content":  `{"messages":[{"role":"user","content":"x","reasoning_content":` + reasoning + `}]}`,
-		"chat field of any name":  `{"messages":[{"role":"user","content":"x","later_field":[` + part + `]}]}`,
-		"chat content as object":  `{"messages":[{"role":"user","content":` + part + `}]}`,
-		"chat batch":              `{"messages":[[` + message + `],[` + message + `]]}`,
-		"chat lists three deep":   `{"messages":[[[` + message + `]]]}`,
-		"chat part as message":    `{"messages":[` + part + `]}`,
-		"chat any depth":          `{"messages":[{"role":"user","content":[{"a":{"b":[{"c":{"d":[` + part + `]}}]}}]}]}`,
+		"chat content":           `{"messages":[` + message + `]}`,
+		"chat reasoning":         `{"messages":[{"role":"user","content":"x","reasoning":` + reasoning + `}]}`,
+		"chat reasoning_content": `{"messages":[{"role":"user","content":"x","reasoning_content":` + reasoning + `}]}`,
+		"chat field of any name": `{"messages":[{"role":"user","content":"x","later_field":[` + part + `]}]}`,
+		"chat content as object": `{"messages":[{"role":"user","content":` + part + `}]}`,
+		"chat batch":             `{"messages":[[` + message + `],[` + message + `]]}`,
+		"chat lists three deep":  `{"messages":[[[` + message + `]]]}`,
+		"chat part as message":   `{"messages":[` + part + `]}`,
+		"chat any depth":         `{"messages":[{"role":"user","content":[{"a":{"b":[{"c":{"d":[` + part + `]}}]}}]}]}`,
+		// The one exception is the value of "arguments". A field next to
+		// it, an object that holds it, and other names of tool data are
+		// entered.
+		"next to arguments":       `{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":[` + part + `],"arguments":"{}"}}]}]}`,
+		"object with arguments":   `{"messages":[{"role":"assistant","content":[{"type":"input_image","image_url":null,"uuid":"img-1","arguments":{}}]}]}`,
+		"other tool data names":   `{"messages":[{"role":"assistant","content":[{"input":{"parameters":{"properties":{"function":[` + part + `]}}}}]}]}`,
 		"responses content":       `{"input":[` + message + `]}`,
 		"responses reasoning":     `{"input":[{"role":"assistant","content":"x","reasoning":` + reasoning + `}]}`,
 		"responses tool output":   `{"input":[{"type":"function_call_output","call_id":"c","output":[` + part + `]}]}`,

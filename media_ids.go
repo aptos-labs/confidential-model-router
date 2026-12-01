@@ -39,6 +39,12 @@ const toolArgumentsField = "arguments"
 // of a tool, and from a "text" field that holds a list. Other request types
 // that carry content parts outside these two fields are not covered.
 //
+// The cost of a rule with no list: a "uuid" key that is not a media id
+// changes too, for example in tool data that is an object outside
+// "arguments", or a schema property with that name inside a message. The
+// exception was checked against one engine version (vLLM 266e88c0), which
+// reads "arguments" in tool call code only. Check it again for a new engine.
+//
 // The identity and the secret are hashed one time for a request, so the work
 // does not grow with their length for each uuid.
 //
