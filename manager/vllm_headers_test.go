@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,10 +30,22 @@ func clientVLLMHeaders(h http.Header) {
 	h.Set("X-Request-Id", "public-invoice-id")
 }
 
+// engineControlHeaders names the stripped headers apart from the code under
+// test. A check with isVLLMHeader passes when a name leaves the strip list.
+var engineControlHeaders = []string{
+	"Endpoint-Load-Metrics-Format",
+	"X-Session-ID",
+	"X-Data-Parallel-Rank",
+	"Traceparent",
+	"Tracestate",
+}
+
 func assertNoVLLMHeaders(t *testing.T, got http.Header) {
 	t.Helper()
 	for name := range got {
-		if isVLLMHeader(name) {
+		if strings.HasPrefix(strings.ToLower(name), "x-vllm-") || slices.ContainsFunc(engineControlHeaders, func(blocked string) bool {
+			return strings.EqualFold(name, blocked)
+		}) {
 			t.Fatalf("backend received client header %s", name)
 		}
 	}
