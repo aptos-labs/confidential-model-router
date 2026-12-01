@@ -33,31 +33,148 @@ type recorder struct {
 	out  *hashingWriter
 
 	mu                sync.Mutex
-	backends          []Backend
+	calls             []backendCall
 	backendsTruncated bool
 	lastModel         string
+	billing           []Billing
+	billingTruncated  bool
+	holds             []chan struct{}
+	// sealed is set when the receipt is signed. Later facts are dropped.
+	sealed bool
 }
 
-// RecordBackend adds a verified backend that answered the request of ctx.
-// It does nothing when ctx carries no receipt recorder.
+// backendCall is one backend answer and the digest of what the router sent.
+type backendCall struct {
+	backend Backend
+	forward *forwardTracker
+}
+
+func recorderFrom(ctx context.Context) *recorder {
+	rec, _ := ctx.Value(recorderKey{}).(*recorder)
+	return rec
+}
+
+// RecordBackend adds a backend call that answered the request of ctx. When
+// ctx is the context of a request that went through TrackForward, the entry
+// also gets the digest of the forwarded body. It does nothing when ctx
+// carries no receipt recorder.
 func RecordBackend(ctx context.Context, backend Backend) {
-	rec, ok := ctx.Value(recorderKey{}).(*recorder)
-	if !ok || rec == nil {
+	rec := recorderFrom(ctx)
+	if rec == nil {
+		return
+	}
+	forward, _ := ctx.Value(forwardKey{}).(*forwardTracker)
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.sealed {
+		log.WithField("receipt_id", rec.id).Warn("backend answer after the receipt was signed")
+		return
+	}
+	rec.lastModel = backend.Model
+	if len(rec.calls) >= MaxBackends {
+		rec.backendsTruncated = true
+		return
+	}
+	rec.calls = append(rec.calls, backendCall{backend: backend, forward: forward})
+}
+
+// RecordBilling adds a billing record that the router reported for the
+// request of ctx. It does nothing when ctx carries no receipt recorder.
+func RecordBilling(ctx context.Context, record Billing) {
+	rec := recorderFrom(ctx)
+	if rec == nil {
 		return
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	rec.lastModel = backend.Model
-	for _, known := range rec.backends {
-		if known.sameBackend(backend) {
+	if rec.sealed {
+		// The receipt says billing_complete false when a hold was still
+		// open. A record without a hold cannot come this late.
+		log.WithField("receipt_id", rec.id).Warn("billing record after the receipt was signed")
+		return
+	}
+	if len(rec.billing) >= MaxBilling {
+		rec.billingTruncated = true
+		return
+	}
+	rec.billing = append(rec.billing, record)
+}
+
+// HoldBilling wraps body, whose reader can still report billing after the
+// reply ends: the stream reader bills what a client got before it left. The
+// receipt waits, at most the billing wait of the issuer, until body is
+// closed. It returns body unchanged when ctx carries no receipt recorder.
+func HoldBilling(ctx context.Context, body io.ReadCloser) io.ReadCloser {
+	rec := recorderFrom(ctx)
+	if rec == nil || body == nil {
+		return body
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.sealed {
+		return body
+	}
+	done := make(chan struct{})
+	rec.holds = append(rec.holds, done)
+	return &heldBody{ReadCloser: body, done: done}
+}
+
+// heldBody releases its billing hold when it is closed.
+type heldBody struct {
+	io.ReadCloser
+	done chan struct{}
+	once sync.Once
+}
+
+func (b *heldBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(func() { close(b.done) })
+	return err
+}
+
+// waitHolds waits until every billing hold is released, at most the billing
+// wait of the issuer.
+func (rec *recorder) waitHolds() {
+	rec.mu.Lock()
+	holds := append([]chan struct{}(nil), rec.holds...)
+	rec.mu.Unlock()
+	if len(holds) == 0 {
+		return
+	}
+	timer := time.NewTimer(rec.issuer.billingWait)
+	defer timer.Stop()
+	for _, hold := range holds {
+		select {
+		case <-hold:
+		case <-timer.C:
 			return
 		}
 	}
-	if len(rec.backends) >= MaxBackends {
-		rec.backendsTruncated = true
-		return
+}
+
+// seal ends the collection of facts and returns them. It runs once.
+func (rec *recorder) seal() (backends []Backend, backendsTruncated bool, model string, billing []Billing, billingComplete bool) {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	rec.sealed = true
+	backends = make([]Backend, len(rec.calls))
+	for i, call := range rec.calls {
+		backends[i] = call.backend
+		if call.forward != nil {
+			forwarded := call.forward.digest()
+			backends[i].Forwarded = &forwarded
+		}
 	}
-	rec.backends = append(rec.backends, backend)
+	billingComplete = !rec.billingTruncated
+	for _, hold := range rec.holds {
+		select {
+		case <-hold:
+		default:
+			billingComplete = false
+		}
+	}
+	billing = append([]Billing{}, rec.billing...)
+	return backends, rec.backendsTruncated, rec.lastModel, billing, billingComplete
 }
 
 // hashingBody hashes the request body bytes that the router reads.
@@ -185,8 +302,6 @@ func (rec *recorder) finish(aborted bool) {
 	finishedAt := rec.issuer.now()
 	out := rec.out
 	out.mu.Lock()
-	defer out.mu.Unlock()
-
 	end := EndComplete
 	switch {
 	case out.writeErr != nil || rec.ctx.Err() != nil:
@@ -194,6 +309,14 @@ func (rec *recorder) finish(aborted bool) {
 	case aborted:
 		end = EndUpstreamAborted
 	}
+	out.mu.Unlock()
+
+	// A stream reader can bill after the reply ends. The writer is not
+	// locked while the receipt waits for it.
+	rec.waitHolds()
+
+	out.mu.Lock()
+	defer out.mu.Unlock()
 	status, contentType := out.status, out.contentType
 	if !out.wroteHeader {
 		contentType = out.w.Header().Get("Content-Type")
@@ -204,11 +327,7 @@ func (rec *recorder) finish(aborted bool) {
 		}
 	}
 	requestBytes, requestComplete, requestHash := rec.requestDigest()
-
-	rec.mu.Lock()
-	backends := append([]Backend{}, rec.backends...)
-	truncated, model := rec.backendsTruncated, rec.lastModel
-	rec.mu.Unlock()
+	backends, truncated, model, billing, billingComplete := rec.seal()
 
 	receipt := Receipt{
 		Type:          ReceiptType,
@@ -234,6 +353,8 @@ func (rec *recorder) finish(aborted bool) {
 		Model:             model,
 		Backends:          backends,
 		BackendsTruncated: truncated,
+		Billing:           billing,
+		BillingComplete:   billingComplete,
 	}
 	// The inline frame must be a segment of its own, so it follows only a
 	// stream whose last segment is closed.

@@ -3,12 +3,14 @@
 //
 //	receipt-verify key -router https://<router> -tls-fp <hex> [-out key.json]
 //	receipt-verify check -key key.json [-receipt receipt.json] [-request request.body]
-//	    [-response response.body] [-receipt-id <hex>] [-model <name>] [-release-digest <hex>]
+//	    [-response response.body] [-forwarded forwarded.body] [-receipt-id <hex>]
+//	    [-model <name>] [-release-digest <hex>]
 //
 // "key" fetches the key document of a router over a TLS connection pinned to
 // the TLS key fingerprint that the client's attestation check returned (for
 // example from the Tinfoil SDK or Atlas). It does not check the attestation
-// itself. "check" runs offline. See docs/receipts.md.
+// itself. "check" runs offline and prints the backend calls and the billing
+// records of the receipt. See docs/receipts.md.
 package main
 
 import (
@@ -25,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,7 +67,7 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  receipt-verify key -router https://<router> -tls-fp <hex> [-out key.json]")
 	fmt.Fprintln(w, "  receipt-verify check -key key.json [-receipt receipt.json] [-request FILE] [-response FILE]")
-	fmt.Fprintln(w, "      [-receipt-id <hex>] [-model <name>] [-release-digest <hex>]")
+	fmt.Fprintln(w, "      [-forwarded FILE] [-receipt-id <hex>] [-model <name>] [-release-digest <hex>]")
 }
 
 func fail(stderr io.Writer, format string, args ...any) int {
@@ -176,6 +179,7 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 	receiptFile := flags.String("receipt", "", "receipt envelope, or the reply of POST /v1/receipts")
 	requestFile := flags.String("request", "", "request body bytes that the client sent")
 	responseFile := flags.String("response", "", "reply body bytes that the client received; an inline receipt frame at the end is split off")
+	forwardedFile := flags.String("forwarded", "", "request body bytes that a backend received; the check names the backend calls they match")
 	wantID := flags.String("receipt-id", "", "receipt ID from the Aptos-Receipt-Id header")
 	wantModel := flags.String("model", "", "expected model")
 	wantDigest := flags.String("release-digest", "", "release digest that a listed backend must have")
@@ -268,8 +272,11 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, "model %q is not the expected %q", receipt.Model, *wantModel)
 	}
 	digestSeen := false
-	for _, backend := range receipt.Backends {
-		fmt.Fprintf(stdout, "backend: %s %s %s@%s (TLS key %s)\n", backend.Model, backend.Repo, backend.ReleaseTag, backend.ReleaseDigest, backend.TLSKeyFP)
+	for i, backend := range receipt.Backends {
+		fmt.Fprintf(stdout, "backend call %d: %s %s %s@%s (TLS key %s)\n", i+1, backend.Model, backend.Repo, backend.ReleaseTag, backend.ReleaseDigest, backend.TLSKeyFP)
+		if forwarded := backend.Forwarded; forwarded != nil {
+			fmt.Fprintf(stdout, "  forwarded: %s %s, %d bytes, complete %v, sha256 %s\n", forwarded.Method, forwarded.Path, forwarded.Bytes, forwarded.Complete, forwarded.SHA256)
+		}
 		digestSeen = digestSeen || backend.ReleaseDigest == *wantDigest
 	}
 	if receipt.BackendsTruncated {
@@ -277,6 +284,35 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	if *wantDigest != "" && !digestSeen {
 		return fail(stderr, "no listed backend runs release digest %s", *wantDigest)
+	}
+	if *forwardedFile != "" {
+		forwarded, err := readFile(*forwardedFile)
+		if err != nil {
+			return fail(stderr, "%v", err)
+		}
+		matches, err := receipts.CheckForwarded(receipt, forwarded)
+		if err != nil {
+			return fail(stderr, "%v", err)
+		}
+		calls := make([]string, len(matches))
+		for i, match := range matches {
+			calls[i] = strconv.Itoa(match + 1)
+		}
+		fmt.Fprintf(stdout, "forwarded: ok, matches backend call %s\n", strings.Join(calls, ", "))
+	}
+
+	for _, record := range receipt.Billing {
+		requestID := record.RequestID
+		if requestID == "" {
+			requestID = "(none)"
+		}
+		fmt.Fprintf(stdout, "billing: %s, request %s, input %d tokens (%d cached), output %d tokens, %d customer requests\n",
+			record.Model, requestID, record.InputTokens, record.CachedInputTokens, record.OutputTokens, record.CustomerRequests)
+	}
+	if receipt.BillingComplete {
+		fmt.Fprintf(stdout, "billing: complete, %d records\n", len(receipt.Billing))
+	} else {
+		fmt.Fprintln(stdout, "billing: may be incomplete: a stream could still bill when the router signed, or the list was full")
 	}
 	return 0
 }

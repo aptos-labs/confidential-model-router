@@ -22,7 +22,11 @@ import (
 const (
 	cliToken  = "sk-cli"
 	cliDigest = "8ef0401600000000000000000000000000000000000000000000000000000001"
+	// cliForwarded is the request after the router's changes, as the backend gets it.
+	cliForwarded = `{"model":"glm-5-3","messages":[{"role":"user","content":"hi"}],"stream_options":{"include_usage":true}}`
 )
+
+var cliBilling = receipts.Billing{Model: "glm-5-3", RequestID: "chatcmpl-cli", InputTokens: 12, CachedInputTokens: 4, OutputTokens: 3, CustomerRequests: 1}
 
 type served struct {
 	issuer  *receipts.Issuer
@@ -48,7 +52,15 @@ func serveAborting(t *testing.T, contentType string, chunks []string, inline, ab
 	}
 	handler := issuer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
-		receipts.RecordBackend(r.Context(), receipts.Backend{Model: "glm-5-3", Repo: "aptos-labs/m", ReleaseTag: "v1", ReleaseDigest: cliDigest, TLSKeyFP: strings.Repeat("a", 64)})
+		out, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "https://backend.test/v1/chat/completions", strings.NewReader(cliForwarded))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		receipts.TrackForward(out)
+		_, _ = io.ReadAll(out.Body)
+		receipts.RecordBackend(out.Context(), receipts.Backend{Model: "glm-5-3", Repo: "aptos-labs/m", ReleaseTag: "v1", ReleaseDigest: cliDigest, TLSKeyFP: strings.Repeat("a", 64)})
+		receipts.RecordBilling(r.Context(), cliBilling)
 		w.Header().Set("Content-Type", contentType)
 		for _, chunk := range chunks {
 			_, _ = io.WriteString(w, chunk)
@@ -108,16 +120,24 @@ func runCLI(args ...string) (int, string, string) {
 func TestCheckNormalReply(t *testing.T) {
 	s := serve(t, "application/json", []string{`{"choices":[]}`}, false)
 	dir := writeFiles(t, map[string][]byte{
-		"key.json":     s.issuer.KeyDocument(),
-		"receipt.json": s.fetchReply(t),
-		"request.body": s.request,
-		"reply.body":   s.reply,
+		"key.json":       s.issuer.KeyDocument(),
+		"receipt.json":   s.fetchReply(t),
+		"request.body":   s.request,
+		"reply.body":     s.reply,
+		"forwarded.body": []byte(cliForwarded),
 	})
 	code, out, errOut := runCLI("check", "-key", filepath.Join(dir, "key.json"), "-receipt", filepath.Join(dir, "receipt.json"),
 		"-request", filepath.Join(dir, "request.body"), "-response", filepath.Join(dir, "reply.body"),
+		"-forwarded", filepath.Join(dir, "forwarded.body"),
 		"-receipt-id", s.id, "-model", "glm-5-3", "-release-digest", cliDigest)
-	if code != 0 || !strings.Contains(out, "response: ok") || !strings.Contains(out, "request: ok") {
-		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	for _, line := range []string{
+		"response: ok", "request: ok", "forwarded: ok, matches backend call 1",
+		"billing: glm-5-3, request chatcmpl-cli, input 12 tokens (4 cached), output 3 tokens, 1 customer requests",
+		"billing: complete, 1 records",
+	} {
+		if code != 0 || !strings.Contains(out, line) {
+			t.Fatalf("missing %q: exit %d\n%s%s", line, code, out, errOut)
+		}
 	}
 
 	for name, args := range map[string][]string{
@@ -126,6 +146,8 @@ func TestCheckNormalReply(t *testing.T) {
 		"wrong model":     {"-model", "other"},
 		"wrong digest":    {"-release-digest", strings.Repeat("f", 64)},
 		"changed request": {"-request", filepath.Join(dir, "reply.body")},
+		// The client's own request is not what the router forwarded.
+		"wrong forwarded": {"-forwarded", filepath.Join(dir, "request.body")},
 	} {
 		full := append([]string{"check", "-key", filepath.Join(dir, "key.json"), "-receipt", filepath.Join(dir, "receipt.json")}, args...)
 		if code, out, errOut := runCLI(full...); code != 1 || !strings.Contains(errOut, "FAIL") {

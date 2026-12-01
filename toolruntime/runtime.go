@@ -543,7 +543,7 @@ func emitBillingEvent(em *manager.EnclaveManager, r *http.Request, response *ups
 		totalTokens = usage.TotalTokens
 	}
 
-	em.AddBillingEvent(billing.Event{
+	em.AddBillingEvent(r.Context(), billing.Event{
 		Timestamp:          time.Now(),
 		UserID:             "authenticated_user",
 		APIKey:             apiKey,

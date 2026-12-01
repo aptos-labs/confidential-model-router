@@ -23,8 +23,11 @@ const (
 	EndUpstreamAborted    = "upstream_aborted"
 )
 
-// MaxBackends caps the backends listed in one receipt.
-const MaxBackends = 16
+// MaxBackends caps the backend calls listed in one receipt.
+const MaxBackends = 32
+
+// MaxBilling caps the billing records listed in one receipt.
+const MaxBilling = 16
 
 const timeLayout = "2006-01-02T15:04:05.000Z"
 
@@ -42,6 +45,11 @@ type Receipt struct {
 	Model             string         `json:"model"`
 	Backends          []Backend      `json:"backends"`
 	BackendsTruncated bool           `json:"backends_truncated,omitempty"`
+	Billing           []Billing      `json:"billing"`
+	// BillingComplete is false when the receipt may lack a billing record of
+	// the request: a stream that can still bill was open when the router
+	// signed, or the request had more than MaxBilling records.
+	BillingComplete bool `json:"billing_complete"`
 }
 
 // RequestDigest describes the request body that the router read.
@@ -73,7 +81,9 @@ type SSEDigest struct {
 	Tail []string `json:"tail"`
 }
 
-// Backend is one verified backend that answered the request.
+// Backend is one call that the router made to a verified backend and that
+// the backend answered. A retried call and each model call of a tool loop
+// has an entry of its own.
 type Backend struct {
 	Model            string `json:"model"`
 	Repo             string `json:"repo"`
@@ -81,11 +91,22 @@ type Backend struct {
 	ReleaseDigest    string `json:"release_digest"`
 	TLSKeyFP         string `json:"tls_key_fp"`
 	BackendRequestID string `json:"backend_request_id,omitempty"`
+	// Forwarded describes the request body that the router sent in this
+	// call, after its own changes to the client's request.
+	Forwarded *RequestDigest `json:"forwarded,omitempty"`
 }
 
-func (b Backend) sameBackend(other Backend) bool {
-	return b.Model == other.Model && b.Repo == other.Repo && b.ReleaseTag == other.ReleaseTag &&
-		b.ReleaseDigest == other.ReleaseDigest && b.TLSKeyFP == other.TLSKeyFP
+// Billing is one billing record that the router reported for the request.
+// The meters are the values that the router sent to its usage reporter.
+type Billing struct {
+	Model string `json:"model"`
+	// RequestID is the ID under which the router reported the record. It is
+	// omitted when it is not short printable ASCII.
+	RequestID         string `json:"request_id,omitempty"`
+	InputTokens       int64  `json:"input_tokens"`
+	CachedInputTokens int64  `json:"cached_input_tokens"`
+	OutputTokens      int64  `json:"output_tokens"`
+	CustomerRequests  int64  `json:"customer_requests"`
 }
 
 func formatTime(t time.Time) string {
@@ -151,6 +172,14 @@ func (r *Receipt) validate() error {
 	}
 	if r.Backends == nil || len(r.Backends) > MaxBackends {
 		return errors.New("backends list is missing or too long")
+	}
+	for _, backend := range r.Backends {
+		if forwarded := backend.Forwarded; forwarded != nil && (forwarded.Bytes < 0 || !isLowerHex(forwarded.SHA256, 32)) {
+			return errors.New("forwarded digest is malformed")
+		}
+	}
+	if r.Billing == nil || len(r.Billing) > MaxBilling {
+		return errors.New("billing list is missing or too long")
 	}
 	return nil
 }

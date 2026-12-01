@@ -239,10 +239,10 @@ func (em *EnclaveManager) CacheRouteShadow() *cacheroute.Shadow {
 	return em.cacheRouteShadow
 }
 
-func (em *EnclaveManager) AddBillingEvent(event billing.Event) {
-	if em.billingCollector != nil {
-		em.billingCollector.AddEvent(event)
-	}
+// AddBillingEvent reports event and lists it on the receipt of the request
+// of ctx.
+func (em *EnclaveManager) AddBillingEvent(ctx context.Context, event billing.Event) {
+	addBillingEvent(ctx, em.billingCollector, event)
 }
 
 // ReportUnknownModel tells the controlplane that an authenticated request

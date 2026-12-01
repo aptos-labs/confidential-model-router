@@ -47,6 +47,11 @@ const (
 	DefaultStoreTTL      = time.Hour
 )
 
+// billingWait bounds how long a receipt waits for a stream reader that can
+// still bill. A reader ends within milliseconds once the client is gone, so
+// the bound matters only when a backend keeps a stream open.
+const billingWait = 2 * time.Second
+
 // Environment variables. tinfoil-config.yml sets them, so they are part of the
 // measured config; the runtime config cannot change them.
 const (
@@ -109,6 +114,7 @@ type Issuer struct {
 	tokenKey      [sha256.Size]byte
 	keyDocument   []byte
 	now           func() time.Time
+	billingWait   time.Duration
 
 	hookMu   sync.RWMutex
 	onSigned func(Envelope)
@@ -144,6 +150,7 @@ func newIssuer(cfg Config, now func() time.Time) (*Issuer, error) {
 		store:         NewStore(cfg.StoreMaxBytes, cfg.StoreTTL, now),
 		routerVersion: cfg.RouterVersion,
 		now:           now,
+		billingWait:   billingWait,
 	}
 	if _, err := rand.Read(issuer.tokenKey[:]); err != nil {
 		return nil, fmt.Errorf("making the token key: %w", err)

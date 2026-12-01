@@ -42,7 +42,28 @@ func OpenReceipt(envelope Envelope, public ed25519.PublicKey, keyID string) (*Re
 // CheckRequest checks the request digest against the body that the client
 // sent.
 func CheckRequest(receipt *Receipt, body []byte) error {
-	digest := receipt.Request
+	return checkBody(receipt.Request, body)
+}
+
+// CheckForwarded checks body against the forwarded digest of each backend
+// call. It returns the indexes of the calls that body matches, and an error
+// when it matches none.
+func CheckForwarded(receipt *Receipt, body []byte) ([]int, error) {
+	var matches []int
+	for i, backend := range receipt.Backends {
+		if backend.Forwarded != nil && checkBody(*backend.Forwarded, body) == nil {
+			matches = append(matches, i)
+		}
+	}
+	if len(matches) == 0 {
+		return nil, errors.New("body matches the forwarded digest of no backend call")
+	}
+	return matches, nil
+}
+
+// checkBody checks a request digest against body. An incomplete digest
+// covers a prefix of body.
+func checkBody(digest RequestDigest, body []byte) error {
 	covered := body
 	if digest.Complete {
 		if int64(len(body)) != digest.Bytes {

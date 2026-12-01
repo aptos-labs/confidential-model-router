@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -490,36 +489,6 @@ func TestRouterOnlyReplyAndPartialRequest(t *testing.T) {
 	}
 	if err := CheckRequest(receipt, []byte(body)); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestBackendsAreListedOnceInOrder(t *testing.T) {
-	issuer := newTestIssuer(t)
-	docUpload := Backend{Model: "doc-upload", Repo: "aptos-labs/doc", ReleaseTag: "v1", ReleaseDigest: testDigest, TLSKeyFP: testBackendFP}
-	retry := testBackend
-	retry.TLSKeyFP = strings.Repeat("bb", 32)
-	handler := issuer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, backend := range []Backend{docUpload, testBackend, retry, testBackend} {
-			RecordBackend(r.Context(), backend)
-		}
-		for i := 0; i < MaxBackends+3; i++ {
-			extra := testBackend
-			extra.TLSKeyFP = fmt.Sprintf("%064x", i+1000)
-			RecordBackend(r.Context(), extra)
-		}
-		_, _ = io.WriteString(w, "{}")
-	}))
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, inferenceRequest(`{}`, testToken))
-	receipt := fetchVerified(t, issuer, handler, w.Header().Get(HeaderReceiptID))
-	if len(receipt.Backends) != MaxBackends || !receipt.BackendsTruncated {
-		t.Fatalf("%d backends, truncated %v", len(receipt.Backends), receipt.BackendsTruncated)
-	}
-	if receipt.Backends[0] != docUpload || receipt.Backends[1] != testBackend || receipt.Backends[2] != retry {
-		t.Fatalf("backends = %+v", receipt.Backends[:3])
-	}
-	if receipt.Model != testBackend.Model {
-		t.Fatalf("model = %q", receipt.Model)
 	}
 }
 

@@ -190,6 +190,7 @@ func postToEnclave(ctx context.Context, client *http.Client, enclave *Enclave, p
 	}
 	req.ContentLength = int64(len(body))
 	req.Header.Set("Content-Length", fmt.Sprintf("%d", len(body)))
+	receipts.TrackForward(req)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -220,7 +221,7 @@ func postToEnclave(ctx context.Context, client *http.Client, enclave *Enclave, p
 	if enclave.cb != nil {
 		publishBreakerState(enclave.modelName, enclave.host, enclave.cb)
 	}
-	receipts.RecordBackend(ctx, receiptBackend(enclave.modelName, enclave.tlsKeyFP, enclave.attestation, resp.Header))
+	receipts.RecordBackend(req.Context(), receiptBackend(enclave.modelName, enclave.tlsKeyFP, enclave.attestation, resp.Header))
 	resp.Body = &inflightBody{ReadCloser: resp.Body, enclave: enclave}
 	handedOff = true
 	return resp, nil
