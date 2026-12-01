@@ -54,12 +54,15 @@ type legacyFixture struct {
 
 // legacyTestPin is a release pin with the measurements of the fixture guest.
 func legacyTestPin(tag, digest string) config.ReleasePin {
-	return config.ReleasePin{Tag: tag, Digest: digest, MRTD: legacyTestMRTD, RTMR0: legacyTestRTMR0, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}
+	return config.ReleasePin{
+		Tag: tag, Digest: digest, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2,
+		Platforms: []config.PlatformMeasurement{{MRTD: legacyTestMRTD, RTMR0: legacyTestRTMR0}},
+	}
 }
 
 // legacyTestEntry is the YAML measurement entry for legacyTestPin.
 func legacyTestEntry(tag, digest, rtmr2 string) string {
-	return fmt.Sprintf("      %s@%s: {mrtd: %s, rtmr0: %s, rtmr1: %s, rtmr2: %s}\n", tag, digest, legacyTestMRTD, legacyTestRTMR0, legacyTestRTMR1, rtmr2)
+	return fmt.Sprintf("      %s@%s: {rtmr1: %s, rtmr2: %s, platforms: [{mrtd: %s, rtmr0: %s}]}\n", tag, digest, legacyTestRTMR1, rtmr2, legacyTestMRTD, legacyTestRTMR0)
 }
 
 func newLegacyFixture() *legacyFixture {
@@ -334,13 +337,21 @@ func TestLegacyVerificationRequiresPinnedPlatform(t *testing.T) {
 		"other catalog entry": func(f *legacyFixture) {
 			f.enclave.Registers[0], f.enclave.Registers[1] = f.hardware[0].MRTD, f.hardware[0].RTMR0
 		},
-		// Only the empty-pin check refuses this: the empty registers are
-		// equal to the empty pin.
-		"empty registers and a pin with no platform values": func(f *legacyFixture) {
+		"pin with no platform": func(f *legacyFixture) {
+			pin := legacyTestPin(f.tag, f.digest)
+			pin.Platforms = nil
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {pin}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+		},
+		// Only the empty-value check refuses this: the empty registers
+		// are equal to the empty pair.
+		"empty registers and a platform with no values": func(f *legacyFixture) {
 			f.enclave.Registers[0], f.enclave.Registers[1] = "", ""
 			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x"})
 			pin := legacyTestPin(f.tag, f.digest)
-			pin.MRTD, pin.RTMR0 = "", ""
+			pin.Platforms = []config.PlatformMeasurement{{}}
 			f.verifier.setPins(
 				map[string][]config.ReleasePin{legacyTestRepo: {pin}},
 				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
@@ -353,6 +364,76 @@ func TestLegacyVerificationRequiresPinnedPlatform(t *testing.T) {
 			_, err := f.verify(t)
 			if err == nil || !strings.Contains(err.Error(), "guest of "+legacyTestRepo+"@v0.0.18") {
 				t.Fatalf("err = %v, want a refused guest", err)
+			}
+		})
+	}
+}
+
+// A release can list more than one platform, so that its hosts can change
+// their launcher or VM shape one at a time.
+func TestLegacyVerificationAcceptsEachListedPlatform(t *testing.T) {
+	second := config.PlatformMeasurement{MRTD: strings.Repeat("6", 96), RTMR0: strings.Repeat("8", 96)}
+	third := config.PlatformMeasurement{MRTD: strings.Repeat("6", 96), RTMR0: legacyTestRTMR0}
+	for name, tc := range map[string]struct {
+		guest  config.PlatformMeasurement
+		accept bool
+	}{
+		"first platform":  {guest: config.PlatformMeasurement{MRTD: legacyTestMRTD, RTMR0: legacyTestRTMR0}, accept: true},
+		"second platform": {guest: second, accept: true},
+		// MRTD of the second platform with RTMR0 of the first: the values
+		// are a pair, not two lists.
+		"mixed pair": {guest: third},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLegacyFixture()
+			pin := legacyTestPin(f.tag, f.digest)
+			pin.Platforms = append(pin.Platforms, second)
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {pin}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+			f.enclave.Registers[0], f.enclave.Registers[1] = tc.guest.MRTD, tc.guest.RTMR0
+			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x", MRTD: tc.guest.MRTD, RTMR0: tc.guest.RTMR0})
+			_, err := f.verify(t)
+			if tc.accept && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.accept && (err == nil || !strings.Contains(err.Error(), "are not a pinned pair of the release")) {
+				t.Fatalf("err = %v, want a refused guest", err)
+			}
+		})
+	}
+}
+
+// With two pinned releases, a guest is checked against the platforms of the
+// release that it runs, not against those of the other release.
+func TestLegacyVerificationUsesThePlatformsOfTheClaimedRelease(t *testing.T) {
+	otherPlatform := config.PlatformMeasurement{MRTD: strings.Repeat("6", 96), RTMR0: strings.Repeat("8", 96)}
+	fixture := func(order string) *legacyFixture {
+		f := newLegacyFixture()
+		running := legacyTestPin(f.tag, f.digest)
+		other := legacyTestPin("v0.0.19", strings.Repeat("c", 64))
+		other.Platforms = []config.PlatformMeasurement{otherPlatform}
+		pins := []config.ReleasePin{running, other}
+		if order == "other first" {
+			pins = []config.ReleasePin{other, running}
+		}
+		f.verifier.setPins(
+			map[string][]config.ReleasePin{legacyTestRepo: pins},
+			[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+		)
+		f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x", MRTD: otherPlatform.MRTD, RTMR0: otherPlatform.RTMR0})
+		return f
+	}
+	for _, order := range []string{"running first", "other first"} {
+		t.Run(order, func(t *testing.T) {
+			if _, err := fixture(order).verify(t); err != nil {
+				t.Fatalf("a guest on its own platform: %v", err)
+			}
+			f := fixture(order)
+			f.enclave.Registers[0], f.enclave.Registers[1] = otherPlatform.MRTD, otherPlatform.RTMR0
+			if _, err := f.verify(t); err == nil || !strings.Contains(err.Error(), "guest of "+legacyTestRepo+"@v0.0.18") {
+				t.Fatalf("a guest on the platform of the other release: err = %v", err)
 			}
 		})
 	}
@@ -564,7 +645,14 @@ func TestImageConfigPinsMeasurements(t *testing.T) {
 	}
 	for repo, pins := range repos {
 		for _, pin := range pins {
-			for _, register := range []string{pin.MRTD, pin.RTMR0, pin.RTMR1, pin.RTMR2} {
+			registers := []string{pin.RTMR1, pin.RTMR2}
+			for _, platform := range pin.Platforms {
+				registers = append(registers, platform.MRTD, platform.RTMR0)
+			}
+			if len(pin.Platforms) == 0 {
+				t.Errorf("%s@%s lists no platform", repo, pin.Tag)
+			}
+			for _, register := range registers {
 				if len(register) != 96 {
 					t.Errorf("%s@%s has an incomplete measurement entry", repo, pin.Tag)
 				}
@@ -576,20 +664,29 @@ func TestImageConfigPinsMeasurements(t *testing.T) {
 // Two models of one repository share its pins in the verifier, so their
 // entries must be equal.
 func TestModelsOfOneRepositoryNeedEqualMeasurements(t *testing.T) {
-	model := func(name, rtmr2 string) string {
-		return fmt.Sprintf("  %s:\n    repo: %s\n    releases: [v0.0.18@%s]\n    measurements:\n%s    enclaves: [%s.example]\n",
-			name, legacyTestRepo, legacyTestDigest, legacyTestEntry("v0.0.18", legacyTestDigest, rtmr2), name)
+	other := strings.Repeat("7", 96)
+	entry := func(rtmr1, rtmr2, mrtd, rtmr0 string) string {
+		return fmt.Sprintf("      v0.0.18@%s: {rtmr1: %s, rtmr2: %s, platforms: [{mrtd: %s, rtmr0: %s}]}\n", legacyTestDigest, rtmr1, rtmr2, mrtd, rtmr0)
 	}
+	model := func(name, entry string) string {
+		return fmt.Sprintf("  %s:\n    repo: %s\n    releases: [v0.0.18@%s]\n    measurements:\n%s    enclaves: [%s.example]\n",
+			name, legacyTestRepo, legacyTestDigest, entry, name)
+	}
+	first := entry(legacyTestRTMR1, legacyTestRTMR2, legacyTestMRTD, legacyTestRTMR0)
 	head := fmt.Sprintf("hardware_measurements: [v0.0.47@%s]\nmodels:\n", legacyTestHWDigest)
+	const different = "pins a different release set"
 	for name, tc := range map[string]struct {
 		second  string
 		wantErr string
 	}{
-		"equal entries": {second: legacyTestRTMR2},
-		"other RTMR2":   {second: strings.Repeat("7", 96), wantErr: "pins a different release set"},
+		"equal entries": {second: first},
+		"other RTMR1":   {second: entry(other, legacyTestRTMR2, legacyTestMRTD, legacyTestRTMR0), wantErr: different},
+		"other RTMR2":   {second: entry(legacyTestRTMR1, other, legacyTestMRTD, legacyTestRTMR0), wantErr: different},
+		"other MRTD":    {second: entry(legacyTestRTMR1, legacyTestRTMR2, other, legacyTestRTMR0), wantErr: different},
+		"other RTMR0":   {second: entry(legacyTestRTMR1, legacyTestRTMR2, legacyTestMRTD, other), wantErr: different},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg, err := config.FromBytes([]byte(head + model("a", legacyTestRTMR2) + model("b", tc.second)))
+			cfg, err := config.FromBytes([]byte(head + model("a", first) + model("b", tc.second)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -628,7 +725,7 @@ func TestBackendPinsAreRequiredToStart(t *testing.T) {
 	if err != nil || len(pins) != 1 || pins[0].Tag != "v0.0.18" || pins[0].Digest != legacyTestDigest || len(hardware) != 1 {
 		t.Fatalf("installed pins = %+v %+v err=%v", pins, hardware, err)
 	}
-	if pins[0] != legacyTestPin("v0.0.18", legacyTestDigest) {
+	if !pins[0].Equal(legacyTestPin("v0.0.18", legacyTestDigest)) {
 		t.Fatalf("installed measurements = %+v", pins[0])
 	}
 	model, ok := em.GetModel("glm")

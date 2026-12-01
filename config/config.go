@@ -61,9 +61,9 @@ type Model struct {
 	CacheRoute   *CacheRouteConfig   `yaml:"cache_route,omitempty"`
 	Reservations []ReservationConfig `yaml:"reservations,omitempty"`
 
-	// Measurements maps each entry of Releases to the registers that its
-	// signed statement must carry. Like Releases, they are read from the
-	// image's config only.
+	// Measurements maps each entry of Releases to the registers of its
+	// guest. They are read from the image's config only, and ParseModelPins
+	// validates them there. In a runtime config they are ignored.
 	Measurements map[string]ReleaseMeasurement `yaml:"measurements,omitempty"`
 }
 
@@ -190,9 +190,6 @@ func FromBytes(data []byte) (*Config, error) {
 			}
 		}
 		if err := validateReleaseList(model.Releases); err != nil {
-			return nil, fmt.Errorf("model %q: %w", name, err)
-		}
-		if err := validateMeasurements(model.Releases, model.Measurements); err != nil {
 			return nil, fmt.Errorf("model %q: %w", name, err)
 		}
 	}

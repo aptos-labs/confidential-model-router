@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -430,7 +429,6 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	})
 	pinned := "v0.0.18@" + legacyTestDigest
 	hardware := "v0.0.47@" + legacyTestHWDigest
-	measurements := map[string]config.ReleaseMeasurement{pinned: {MRTD: legacyTestMRTD, RTMR0: legacyTestRTMR0, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2}}
 	// The model fields below feed a log message only. The verifier holds
 	// the pins that decide.
 	repos, catalog := defaultReleaseVerifier.pinSnapshot()
@@ -439,11 +437,10 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	installedHardware := config.ReleasePin{Tag: "v0.0.47", Digest: legacyTestHWDigest}
 	defaultReleaseVerifier.setPins(map[string][]config.ReleasePin{renewalTestRepo: {installed}}, []config.ReleasePin{installedHardware})
 	model.pinnedReleases = []string{pinned}
-	model.pinnedMeasurements = maps.Clone(measurements)
 	em.hardwarePins = []string{hardware}
 	replacement := "v9.9.9@" + strings.Repeat("ab", 32)
 	body := fmt.Sprintf("hardware_measurements: [%q]\nmodels:\n  %s:\n    repo: %s\n    releases: [%q]\n    enclaves: [%q]\n", replacement, renewalTestModel, renewalTestRepo, replacement, existing.host)
-	body += fmt.Sprintf("    measurements:\n      %q: {mrtd: %s, rtmr0: %s, rtmr1: %s, rtmr2: %s}\n", replacement, strings.Repeat("a", 96), strings.Repeat("b", 96), strings.Repeat("c", 96), strings.Repeat("d", 96))
+	body += fmt.Sprintf("    measurements:\n      %q: {rtmr1: %s, rtmr2: %s, platforms: [{mrtd: %s, rtmr0: %s}]}\n", replacement, strings.Repeat("c", 96), strings.Repeat("d", 96), strings.Repeat("a", 96), strings.Repeat("b", 96))
 	path := t.TempDir() + "/config.yaml"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -455,14 +452,28 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	if !sameReleaseList(model.pinnedReleases, []string{pinned}) || !sameReleaseList(em.hardwarePins, []string{hardware}) {
 		t.Fatalf("runtime config replaced pins: model=%v hardware=%v", model.pinnedReleases, em.hardwarePins)
 	}
-	if !maps.Equal(model.pinnedMeasurements, measurements) {
-		t.Fatalf("runtime config replaced measurements: %v", model.pinnedMeasurements)
-	}
 	code, hardwarePins, err := defaultReleaseVerifier.pinsFor(renewalTestRepo)
-	if err != nil || len(code) != 1 || code[0] != installed || len(hardwarePins) != 1 || hardwarePins[0] != installedHardware {
+	if err != nil || len(code) != 1 || !code[0].Equal(installed) || len(hardwarePins) != 1 || !hardwarePins[0].Equal(installedHardware) {
 		t.Fatalf("runtime config changed the verifier pins: %+v %+v err=%v", code, hardwarePins, err)
 	}
 	if _, ok := model.configuredHosts[existing.host]; !ok {
 		t.Fatal("ignoring a release pin also dropped the backend")
+	}
+
+	// A measurements block of any form in a runtime config is not read. It
+	// must not stop the sync, which also carries host and overload updates.
+	body = fmt.Sprintf("models:\n  %s:\n    repo: %s\n    enclaves: [%q]\n    overload: {max_requests_waiting: 7, retry_after_minutes: 1}\n    measurements:\n      v9.9.9@unlisted: {rtmr1: short}\n", renewalTestModel, renewalTestRepo, existing.host)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := em.sync(); err != nil {
+		t.Fatalf("a runtime config with a measurements block did not sync: %v", err)
+	}
+	if model.Overload == nil || model.Overload.MaxRequestsWaiting != 7 {
+		t.Fatalf("the overload update of that config was not applied: %+v", model.Overload)
+	}
+	code, _, err = defaultReleaseVerifier.pinsFor(renewalTestRepo)
+	if err != nil || len(code) != 1 || !code[0].Equal(installed) {
+		t.Fatalf("runtime config changed the verifier pins: %+v err=%v", code, err)
 	}
 }

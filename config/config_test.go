@@ -312,10 +312,16 @@ func TestReleaseMeasurements(t *testing.T) {
 	model := func(measurements string) string {
 		return "models:\n  glm:\n    repo: aptos-labs/example\n    releases: [v0.0.18@" + digest + ", v0.0.19@" + digest + "]\n" + measurements
 	}
-	entry := func(release, first, second string) string {
-		return "      " + release + ": {mrtd: " + mrtd + ", rtmr0: " + rtmr0 + ", rtmr1: " + first + ", rtmr2: " + second + "}\n"
+	platform := func(first, second string) string {
+		return "{mrtd: " + first + ", rtmr0: " + second + "}"
 	}
-	both := "    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2) + entry("v0.0.19@"+digest, rtmr2, rtmr1)
+	// entry builds one measurement entry. platforms is a YAML flow list.
+	entry := func(release, first, second, platforms string) string {
+		return "      " + release + ": {rtmr1: " + first + ", rtmr2: " + second + ", platforms: " + platforms + "}\n"
+	}
+	one := "[" + platform(mrtd, rtmr0) + "]"
+	two := "[" + platform(mrtd, rtmr0) + ", " + platform(mrtd, rtmr1) + "]"
+	both := "    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2, one) + entry("v0.0.19@"+digest, rtmr2, rtmr1, two)
 
 	cfg, err := FromBytes([]byte(model(both)))
 	if err != nil {
@@ -326,14 +332,17 @@ func TestReleaseMeasurements(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []ReleasePin{
-		{Tag: "v0.0.18", Digest: digest, MRTD: mrtd, RTMR0: rtmr0, RTMR1: rtmr1, RTMR2: rtmr2},
-		{Tag: "v0.0.19", Digest: digest, MRTD: mrtd, RTMR0: rtmr0, RTMR1: rtmr2, RTMR2: rtmr1},
+		{Tag: "v0.0.18", Digest: digest, RTMR1: rtmr1, RTMR2: rtmr2, Platforms: []PlatformMeasurement{{MRTD: mrtd, RTMR0: rtmr0}}},
+		{Tag: "v0.0.19", Digest: digest, RTMR1: rtmr2, RTMR2: rtmr1, Platforms: []PlatformMeasurement{{MRTD: mrtd, RTMR0: rtmr0}, {MRTD: mrtd, RTMR0: rtmr1}}},
 	}
-	if len(pins) != 2 || pins[0] != want[0] || pins[1] != want[1] {
+	if len(pins) != 2 || !pins[0].Equal(want[0]) || !pins[1].Equal(want[1]) {
 		t.Fatalf("pins = %+v", pins)
 	}
+	if pins[0].Equal(pins[1]) || pins[0].Equal(ReleasePin{Tag: "v0.0.18", Digest: digest, RTMR1: rtmr1, RTMR2: rtmr2}) {
+		t.Fatal("Equal ignores a measurement")
+	}
 
-	// A runtime config has no measurements. It parses, and it gives no pins.
+	// A config with no measurements parses, and it gives no pins.
 	cfg, err = FromBytes([]byte(model("")))
 	if err != nil {
 		t.Fatal(err)
@@ -341,8 +350,7 @@ func TestReleaseMeasurements(t *testing.T) {
 	if _, err := ParseModelPins(cfg.Models["glm"]); err == nil || !strings.Contains(err.Error(), "has no pinned measurements") {
 		t.Fatalf("err = %v, want a missing measurement", err)
 	}
-	one := "    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2)
-	cfg, err = FromBytes([]byte(model(one)))
+	cfg, err = FromBytes([]byte(model("    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2, one))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,22 +358,34 @@ func TestReleaseMeasurements(t *testing.T) {
 		t.Fatalf("err = %v, want a missing measurement for v0.0.19", err)
 	}
 
+	// The image config is refused for each of these. A runtime config with
+	// the same block still parses: its measurements are not read.
+	good := entry("v0.0.19@"+digest, rtmr2, rtmr1, one)
 	for name, measurements := range map[string]string{
-		"release that is not listed": entry("v0.0.20@"+digest, rtmr1, rtmr2),
-		"tag only":                   entry("v0.0.18", rtmr1, rtmr2),
-		"uppercase register":         entry("v0.0.18@"+digest, strings.ToUpper(rtmr1), rtmr2),
-		"short register":             entry("v0.0.18@"+digest, rtmr1[:64], rtmr2),
-		"long register":              entry("v0.0.18@"+digest, rtmr1, rtmr2+"00"),
-		"missing rtmr2":              "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + "}\n",
-		"missing mrtd":               "      v0.0.18@" + digest + ": {rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
-		"missing rtmr0":              "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
-		"short mrtd":                 "      v0.0.18@" + digest + ": {mrtd: " + mrtd[:64] + ", rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
-		"uppercase rtmr0":            "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr0: " + strings.ToUpper(rtmr0) + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"release that is not listed": entry("v0.0.20@"+digest, rtmr1, rtmr2, one),
+		"tag only":                   entry("v0.0.18", rtmr1, rtmr2, one),
+		"uppercase rtmr1":            entry("v0.0.18@"+digest, strings.ToUpper(rtmr1), rtmr2, one),
+		"short rtmr1":                entry("v0.0.18@"+digest, rtmr1[:64], rtmr2, one),
+		"long rtmr2":                 entry("v0.0.18@"+digest, rtmr1, rtmr2+"00", one),
+		"missing rtmr2":              "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + ", platforms: " + one + "}\n",
+		"missing platforms":          "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"empty platforms":            entry("v0.0.18@"+digest, rtmr1, rtmr2, "[]"),
+		"missing mrtd":               entry("v0.0.18@"+digest, rtmr1, rtmr2, "[{rtmr0: "+rtmr0+"}]"),
+		"missing rtmr0":              entry("v0.0.18@"+digest, rtmr1, rtmr2, "[{mrtd: "+mrtd+"}]"),
+		"short mrtd":                 entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd[:64], rtmr0)+"]"),
+		"uppercase rtmr0":            entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, strings.ToUpper(rtmr0))+"]"),
+		"bad second platform":        entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, rtmr0)+", "+platform(mrtd, "")+"]"),
+		"platform listed two times":  entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, rtmr0)+", "+platform(mrtd, rtmr0)+"]"),
+		"old form with one pair":     "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
 		"empty entry":                "      v0.0.18@" + digest + ": {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := FromBytes([]byte(model("    measurements:\n" + measurements))); err == nil {
-				t.Fatal("accepted")
+			cfg, err := FromBytes([]byte(model("    measurements:\n" + measurements + good)))
+			if err != nil {
+				t.Fatalf("a config with this block does not parse: %v", err)
+			}
+			if _, err := ParseModelPins(cfg.Models["glm"]); err == nil {
+				t.Fatal("accepted as image pins")
 			}
 		})
 	}

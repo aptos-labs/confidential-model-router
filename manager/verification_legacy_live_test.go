@@ -90,10 +90,9 @@ func TestPublishedStatementsMatchImagePins(t *testing.T) {
 	}
 	_, repos, hardware := imagePins(t)
 	verifier := newReleaseVerifier()
-	// Every pinned catalog release must give the same entries, or a pair
-	// could come from one of them only.
-	type platform struct{ mrtd, rtmr0 string }
-	catalog := make(map[platform]string)
+	// The entries of all pinned catalog releases together. A backend serves
+	// one of them, so a pair must be an entry of one release or more.
+	catalog := make(map[config.PlatformMeasurement]string)
 	for _, pin := range hardware {
 		for _, bundle := range publishedBundles(t, hardwareMeasurementsRepo, pin.Digest) {
 			entries, err := verifier.verifySigstoreHardware(bundle, hardwareMeasurementsRepo, pin.Tag, pin.Digest)
@@ -102,7 +101,7 @@ func TestPublishedStatementsMatchImagePins(t *testing.T) {
 				continue
 			}
 			for _, entry := range entries {
-				catalog[platform{entry.MRTD, entry.RTMR0}] = entry.ID
+				catalog[config.PlatformMeasurement{MRTD: entry.MRTD, RTMR0: entry.RTMR0}] = entry.ID
 			}
 		}
 	}
@@ -112,11 +111,15 @@ func TestPublishedStatementsMatchImagePins(t *testing.T) {
 	for repo, pins := range repos {
 		for _, pin := range pins {
 			t.Run(repo+"@"+pin.Tag, func(t *testing.T) {
-				entry, listed := catalog[platform{pin.MRTD, pin.RTMR0}]
-				if !listed {
-					t.Errorf("the pinned MRTD and RTMR0 are no entry of the pinned catalog")
-				} else {
-					t.Logf("MRTD and RTMR0 are catalog entry %s", entry)
+				if len(pin.Platforms) == 0 {
+					t.Error("the release lists no platform")
+				}
+				for index, platform := range pin.Platforms {
+					if entry, listed := catalog[platform]; listed {
+						t.Logf("platform %d is catalog entry %s", index+1, entry)
+					} else {
+						t.Errorf("platform %d is no entry of the pinned catalog", index+1)
+					}
 				}
 				matched := 0
 				for _, bundle := range publishedBundles(t, repo, pin.Digest) {

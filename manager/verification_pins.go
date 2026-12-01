@@ -62,17 +62,14 @@ func backendPins(cfg *config.Config) (map[string][]config.ReleasePin, []config.R
 	return repos, hardware, nil
 }
 
+// sameReleasePins compares two pin lists as sets. A list holds each tag and
+// digest one time, so no count is necessary.
 func sameReleasePins(left, right []config.ReleasePin) bool {
 	if len(left) != len(right) {
 		return false
 	}
-	seen := make(map[config.ReleasePin]int, len(left))
 	for _, pin := range left {
-		seen[pin]++
-	}
-	for _, pin := range right {
-		seen[pin]--
-		if seen[pin] < 0 {
+		if !slices.ContainsFunc(right, pin.Equal) {
 			return false
 		}
 	}
@@ -145,18 +142,21 @@ func requirePinnedMeasurement(source *legacyattestation.Measurement, pin config.
 // image. The hardware-measurements catalog also lists these values, and its
 // pin fixes the signer and the artifact that the catalog statement names. It
 // does not fix the values that the statement carries, so the image fixes
-// them.
+// them. A release can list more than one pair, so that hosts can change
+// their launcher or VM shape one at a time.
 func requirePinnedPlatform(guest *legacyattestation.Measurement, pin config.ReleasePin) error {
 	if guest == nil || guest.Type != legacyattestation.TdxGuestV2 || len(guest.Registers) != 5 {
 		return errors.New("the guest measurement is not a TDX measurement")
 	}
-	if pin.MRTD == "" || pin.RTMR0 == "" {
-		return errors.New("the release has no pinned MRTD and RTMR0")
+	mrtd, rtmr0 := guest.Registers[0], guest.Registers[1]
+	for _, platform := range pin.Platforms {
+		if platform.MRTD != "" && platform.RTMR0 != "" && platform.MRTD == mrtd && platform.RTMR0 == rtmr0 {
+			return nil
+		}
 	}
-	if guest.Registers[0] != pin.MRTD || guest.Registers[1] != pin.RTMR0 {
-		return errors.New("MRTD and RTMR0 are not the pinned values")
-	}
-	return nil
+	// The two values come from the verified quote. They are not secret, and
+	// an operator needs them to find the cause.
+	return fmt.Errorf("MRTD %.96q and RTMR0 %.96q are not a pinned pair of the release", mrtd, rtmr0)
 }
 
 func findReleasePin(pins []config.ReleasePin, tag, digest string) (config.ReleasePin, bool) {

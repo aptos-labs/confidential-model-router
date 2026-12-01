@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -11,22 +12,35 @@ import (
 type ReleasePin struct {
 	Tag    string
 	Digest string
-	// The four registers are empty in a hardware-measurements pin.
-	MRTD  string
-	RTMR0 string
-	RTMR1 string
-	RTMR2 string
+	// The measurements are empty in a hardware-measurements pin.
+	RTMR1     string
+	RTMR2     string
+	Platforms []PlatformMeasurement
+}
+
+// Equal reports if two pins approve the same build with the same measurements.
+func (p ReleasePin) Equal(other ReleasePin) bool {
+	return p.Tag == other.Tag && p.Digest == other.Digest &&
+		p.RTMR1 == other.RTMR1 && p.RTMR2 == other.RTMR2 &&
+		slices.Equal(p.Platforms, other.Platforms)
+}
+
+// PlatformMeasurement is the MRTD and RTMR0 pair of one firmware and VM shape,
+// as lowercase hex. The hardware-measurements catalog lists such pairs.
+type PlatformMeasurement struct {
+	MRTD  string `yaml:"mrtd"`
+	RTMR0 string `yaml:"rtmr0"`
 }
 
 // ReleaseMeasurement holds the registers of a guest of one release, as
-// lowercase hex. MRTD and RTMR0 come from the firmware and the VM shape, and
-// the hardware-measurements catalog lists them. RTMR1 and RTMR2 come from the
-// release, and its signed statement carries them.
+// lowercase hex. RTMR1 and RTMR2 come from the release, and its signed
+// statement carries them. Platforms lists each pair of MRTD and RTMR0 that a
+// guest of the release may have: one pair for each firmware, VM shape and
+// launcher version that runs it.
 type ReleaseMeasurement struct {
-	MRTD  string `yaml:"mrtd"`
-	RTMR0 string `yaml:"rtmr0"`
-	RTMR1 string `yaml:"rtmr1"`
-	RTMR2 string `yaml:"rtmr2"`
+	RTMR1     string                `yaml:"rtmr1"`
+	RTMR2     string                `yaml:"rtmr2"`
+	Platforms []PlatformMeasurement `yaml:"platforms"`
 }
 
 // ParseModelPins returns the release pins of a model with their measurements.
@@ -34,6 +48,9 @@ type ReleaseMeasurement struct {
 // holds for a release statement and for the hardware-measurements catalog.
 // The digest pin covers the first and the measurement entry covers the second,
 // so each release must have a measurement entry.
+//
+// Only the image config goes through this function. A measurements block in
+// a runtime config is not read and not validated.
 func ParseModelPins(model Model) ([]ReleasePin, error) {
 	pins, err := ParseReleasePins(model.Releases)
 	if err != nil {
@@ -48,8 +65,8 @@ func ParseModelPins(model Model) ([]ReleasePin, error) {
 		if !ok {
 			return nil, fmt.Errorf("release %s has no pinned measurements", key)
 		}
-		pins[i].MRTD, pins[i].RTMR0 = measurement.MRTD, measurement.RTMR0
 		pins[i].RTMR1, pins[i].RTMR2 = measurement.RTMR1, measurement.RTMR2
+		pins[i].Platforms = slices.Clone(measurement.Platforms)
 	}
 	return pins, nil
 }
@@ -69,10 +86,21 @@ func validateMeasurements(releases []string, measurements map[string]ReleaseMeas
 			}
 			return fmt.Errorf("measurements name %q, which is not a listed release", shown)
 		}
-		for _, register := range []string{measurement.MRTD, measurement.RTMR0, measurement.RTMR1, measurement.RTMR2} {
-			if !validHex(register, registerHexLength) {
-				return fmt.Errorf("measurements of %s: mrtd, rtmr0, rtmr1 and rtmr2 must each be %d lowercase hex characters", key, registerHexLength)
+		if !validHex(measurement.RTMR1, registerHexLength) || !validHex(measurement.RTMR2, registerHexLength) {
+			return fmt.Errorf("measurements of %s: rtmr1 and rtmr2 must each be %d lowercase hex characters", key, registerHexLength)
+		}
+		if len(measurement.Platforms) == 0 {
+			return fmt.Errorf("measurements of %s: platforms must list one pair of mrtd and rtmr0, or more", key)
+		}
+		seen := make(map[PlatformMeasurement]bool, len(measurement.Platforms))
+		for _, platform := range measurement.Platforms {
+			if !validHex(platform.MRTD, registerHexLength) || !validHex(platform.RTMR0, registerHexLength) {
+				return fmt.Errorf("measurements of %s: mrtd and rtmr0 of a platform must each be %d lowercase hex characters", key, registerHexLength)
 			}
+			if seen[platform] {
+				return fmt.Errorf("measurements of %s: a platform is listed two times", key)
+			}
+			seen[platform] = true
 		}
 	}
 	return nil

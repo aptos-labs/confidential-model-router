@@ -57,8 +57,6 @@ type Model struct {
 	// pinnedReleases is the image's approved tag@digest list. Runtime config
 	// cannot replace it.
 	pinnedReleases []string
-	// pinnedMeasurements is the image's measurement entry for each release.
-	pinnedMeasurements map[string]config.ReleaseMeasurement
 	// pinnedHosts is the image's backend host list. Runtime config may remove
 	// a listed host and restore it. It cannot add a host.
 	pinnedHosts map[string]bool
@@ -740,7 +738,6 @@ func (em *EnclaveManager) addModel(modelName string, modelConfig config.Model) {
 		pinnedReleases:    append([]string(nil), modelConfig.Releases...),
 		pinnedHosts:       make(map[string]bool, len(modelConfig.Hostnames)),
 	}
-	model.pinnedMeasurements = maps.Clone(modelConfig.Measurements)
 	for _, host := range modelConfig.Hostnames {
 		model.pinnedHosts[host] = true
 	}
@@ -818,8 +815,8 @@ func (em *EnclaveManager) sync() error {
 			if len(configModel.Releases) > 0 && !sameReleaseList(model.pinnedReleases, configModel.Releases) {
 				log.Errorf("release pins for model %s differ from the image and were ignored. Publish a new router release to change them.", modelName)
 			}
-			if len(configModel.Measurements) > 0 && !maps.Equal(model.pinnedMeasurements, configModel.Measurements) {
-				log.Errorf("release measurements for model %s differ from the image and were ignored. Publish a new router release to change them.", modelName)
+			if len(configModel.Measurements) > 0 {
+				log.Errorf("release measurements for model %s in the runtime config were ignored. They are read from the image only. Publish a new router release to change them.", modelName)
 			}
 			log.Tracef("Updating config for model %s", modelName)
 			hostnames := model.allowedHosts(modelName, configModel.Hostnames)
