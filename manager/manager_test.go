@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"gopkg.in/yaml.v2"
 
 	"github.com/tinfoilsh/confidential-model-router/cacheroute"
 	"github.com/tinfoilsh/confidential-model-router/config"
@@ -184,6 +186,46 @@ func TestNewEnclaveManagerRequiresSecretForEnforcedCacheRouting(t *testing.T) {
 	_, err := NewEnclaveManager(body, "https://control.example", "", "", "", "", "", time.Minute, false)
 	if err == nil || !strings.Contains(err.Error(), "CACHE_ROUTE_SECRET") {
 		t.Fatalf("startup error = %v, want missing CACHE_ROUTE_SECRET", err)
+	}
+}
+
+func TestSyncRefusesEnforcedCacheRoutingWithoutSecret(t *testing.T) {
+	cacheroute.SetSecret("")
+	t.Cleanup(func() { cacheroute.SetSecret("") })
+	em, model, cfg := reservationOverloadManager(t, &config.OverloadConfig{MaxRequestsWaiting: sharedQueueLimit})
+	em.updateConfigURL = t.TempDir() + "/config.yaml"
+	removed := cfg.Hostnames[1]
+	refreshed := cfg
+	refreshed.Hostnames = cfg.Hostnames[:1]
+	refreshed.Overload = &config.OverloadConfig{MaxRequestsWaiting: 2 * sharedQueueLimit}
+	refreshed.CacheRoute = &config.CacheRouteConfig{Mode: "enforced"}
+	data, err := yaml.Marshal(config.Config{Models: map[string]config.Model{renewalTestModel: refreshed}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(em.updateConfigURL, data, reservationConfigMode); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := em.sync(); err == nil || !strings.Contains(err.Error(), "CACHE_ROUTE_SECRET") {
+		t.Fatalf("sync error = %v, want missing CACHE_ROUTE_SECRET", err)
+	}
+	if _, kept := model.Enclaves[removed]; !kept {
+		t.Fatal("the refused config removed a host")
+	}
+	if mode := model.CacheRouteSettings().Mode; mode != cacheroute.ModeOff {
+		t.Fatalf("the refused config set the cache-route mode %q", mode)
+	}
+	if policy := model.overloadForHostLocked(removed); policy == nil || policy.MaxRequestsWaiting != sharedQueueLimit {
+		t.Fatalf("the refused config changed the overload policy: %+v", policy)
+	}
+
+	cacheroute.SetSecret(strings.Repeat("x", 32))
+	if err := em.sync(); err != nil {
+		t.Fatalf("sync with a secret: %v", err)
+	}
+	if mode := model.CacheRouteSettings().Mode; mode != cacheroute.ModeEnforced {
+		t.Fatalf("cache-route mode %q after the accepted refresh, want enforced", mode)
 	}
 }
 

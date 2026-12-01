@@ -787,7 +787,9 @@ func (em *EnclaveManager) sync() error {
 	defer cancel()
 	config, configErr := config.LoadContext(ctx, em.updateConfigURL, false)
 	if configErr == nil {
-		configErr = cacheroute.ValidateSecret(config)
+		if err := cacheroute.ValidateSecret(config); err != nil {
+			configErr = fmt.Errorf("runtime config refused: %w", err)
+		}
 	}
 	if configErr == nil {
 		em.refreshModelMetadata()
