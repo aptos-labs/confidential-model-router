@@ -694,6 +694,9 @@ func NewEnclaveManager(configFile []byte, controlPlaneURL string, usageReporterI
 		return nil, err
 	}
 
+	if err := cacheroute.ValidateSecret(cfg); err != nil {
+		return nil, err
+	}
 	if err := applyBackendPins(cfg); err != nil {
 		return nil, err
 	}
@@ -783,6 +786,9 @@ func (em *EnclaveManager) sync() error {
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeConfigTimeout)
 	defer cancel()
 	config, configErr := config.LoadContext(ctx, em.updateConfigURL, false)
+	if configErr == nil {
+		configErr = cacheroute.ValidateSecret(config)
+	}
 	if configErr == nil {
 		em.refreshModelMetadata()
 		if len(config.HardwareMeasurements) > 0 && !sameReleaseList(em.hardwarePins, config.HardwareMeasurements) {
