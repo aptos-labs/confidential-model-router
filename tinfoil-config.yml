@@ -29,6 +29,10 @@ containers:
       - REFRESH_INTERVAL: "1m"
       - CACHE_SALT_ENABLED: "true"
       - USAGE_REPORTER_ID: "model-router"
+      # Signed receipts (docs/receipts.md). "ephemeral": the router makes the
+      # signing key in memory at start. Measured here, so the runtime config
+      # cannot change it.
+      - RECEIPT_KEY_SOURCE: "ephemeral"
       - CONTROL_PLANE_URL: "https://api.inference.aptoslabs.com/"
       - UPDATE_CONFIG_URL: "https://api.inference.aptoslabs.com/api/shim/router-config"
     secrets:
@@ -54,6 +58,8 @@ shim:
     - /v1/embeddings
     - /v1/models
     - /v1/videos/sync
+    - /v1/receipts
+    - /v1/receipts/key
     - /health
     - /metrics
     - /source

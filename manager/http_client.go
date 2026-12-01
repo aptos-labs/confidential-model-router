@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/tinfoilsh/confidential-model-router/cacheroute"
+	"github.com/tinfoilsh/confidential-model-router/receipts"
 )
 
 // boundHTTPClientForModel picks a host for a caller-driven session (the MCP
@@ -219,6 +220,7 @@ func postToEnclave(ctx context.Context, client *http.Client, enclave *Enclave, p
 	if enclave.cb != nil {
 		publishBreakerState(enclave.modelName, enclave.host, enclave.cb)
 	}
+	receipts.RecordBackend(ctx, receiptBackend(enclave.modelName, enclave.tlsKeyFP, enclave.attestation, resp.Header))
 	resp.Body = &inflightBody{ReadCloser: resp.Body, enclave: enclave}
 	handedOff = true
 	return resp, nil

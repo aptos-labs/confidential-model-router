@@ -353,7 +353,11 @@ func (em *EnclaveManager) refreshEnclave(modelName, host string) (err error) {
 	model.Tag = verification.CodeTag
 	model.SourceMeasurement = verification.CodeMeasurement
 
-	state := newAttestationState(verification.FreshnessExpiresAt, verifiedAt, verification.CodeTag)
+	repo := verification.ConfigRepo
+	if repo == "" {
+		repo = model.Repo
+	}
+	state := newReleaseAttestationState(verification.FreshnessExpiresAt, verifiedAt, repo, verification.CodeTag, verification.CodeDigest)
 	if current, ok := model.Enclaves[host]; ok && current.tlsKeyFP == tlsKey && current.hpkeKey == hpkeKey && current.predicate == verification.EnclaveMeasurement.Type && current.attestation != nil {
 		current.attestation.current.Store(state.load())
 		return nil

@@ -191,6 +191,7 @@ func (r *releaseVerifier) verifyWithin(ctx context.Context, host, repo string) (
 	return &verify.Verification{
 		ConfigRepo:         repo,
 		CodeTag:            tag,
+		CodeDigest:         pin.Digest,
 		CodeMeasurement:    toMeasurement(source),
 		EnclaveMeasurement: toMeasurement(verified.Measurement),
 		CryptoMaterial:     material,

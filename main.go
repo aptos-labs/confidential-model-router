@@ -1,6 +1,7 @@
 // Modified by Aptos Labs: synchronous video multipart routing and video request admission
-// (2026-09-11 to 2026-09-12), and the AGPL-3.0 section 13 source offer (2026-10-05).
-// See "Aptos Labs modifications" in README.md. Licensed under the GNU AGPL v3.
+// (2026-09-11 to 2026-09-12), the AGPL-3.0 section 13 source offer (2026-10-05), and
+// signed receipts (2026-11-30). See "Aptos Labs modifications" in README.md. Licensed
+// under the GNU AGPL v3.
 
 package main
 
@@ -561,7 +562,11 @@ func main() {
 	routeContextClient := newRouteContextClient(*controlPlaneURL)
 	defer routeContextClient.refreshes.Wait()
 
-	http.Handle("/", newRouterHandler(em, routeContextClient))
+	issuer, err := newReceiptIssuer()
+	if err != nil {
+		log.Fatal(err)
+	}
+	http.Handle("/", routerHTTPHandler(issuer, newRouterHandler(em, routeContextClient)))
 	runRouterServer()
 }
 

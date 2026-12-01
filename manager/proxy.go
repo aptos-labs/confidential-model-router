@@ -21,6 +21,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"github.com/tinfoilsh/confidential-model-router/billing"
+	"github.com/tinfoilsh/confidential-model-router/receipts"
 	"github.com/tinfoilsh/confidential-model-router/tokencount"
 	tinfoilClient "github.com/tinfoilsh/tinfoil-go/enclave"
 )
@@ -288,6 +289,9 @@ func newProxy(host, publicKeyFP, modelName string, billingCollector *billing.Col
 
 	// Add token extraction and billing via ModifyResponse
 	proxy.ModifyResponse = func(resp *http.Response) error {
+		// The receipt lists every verified backend that answered, also a
+		// replica whose 502 is retried on another one below.
+		receipts.RecordBackend(resp.Request.Context(), receiptBackend(modelName, publicKeyFP, attestation, resp.Header))
 		serving := servingBreaker(resp.Request.Context(), cb)
 		if resp.StatusCode >= 500 {
 			recordFailure(serving, httpFailureReason(resp.StatusCode))
