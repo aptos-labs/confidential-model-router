@@ -1,12 +1,14 @@
-# Signed receipts (design)
-
-Status: design for review. No code yet.
+# Signed receipts
 
 ## Goal
 
 The router signs one receipt for each reply. A receipt states what the router
 received, what it sent, and which verified backend served the request. A receipt
 holds hashes and metadata only. It never holds prompt or reply text.
+
+A reply gets a receipt when its request is a `POST` to a `/v1/` path, except the
+receipt paths and WebSocket upgrades. Replies that the router makes alone, such
+as a 400 or a 429, get one too: their `backends` list is empty.
 
 On-chain anchoring is out of scope. Section 7 leaves a hook for it.
 
@@ -162,12 +164,16 @@ The payload is JSON. The router signs it in a DSSE envelope (section 2.2).
 - `response.sse`: only for `text/event-stream` replies. See section 3.
 - `end`: `complete`, `client_disconnected` or `upstream_aborted`.
 - `model`: the model of the last backend call. That call made the final reply.
-- `backends`: each verified backend that received this request and returned a
-  reply, in order of first use, at most 16. `release_digest` is the pinned
-  release digest (`tinfoil.hash`) that the router verified for that backend.
-  `tls_key_fp` names the backend instance. A replica that answered 502 and was
-  replaced by a retry is not listed. An empty list means that the router
-  answered alone, for example with a 400 or a 429.
+- `backends`: each verified backend that received this request and answered
+  it, in order of first use, at most 16. A replica that answered 502 before a
+  retry on another replica is listed too: it received the request. A backend
+  call of the router itself, such as a file conversion or a tool-loop turn, is
+  listed. `release_digest` is the pinned release digest (`tinfoil.hash`) that
+  the router verified for that backend. `tls_key_fp` names the backend
+  instance. `backend_request_id` is the `X-Request-Id` of the backend reply when
+  it is short printable ASCII. A client can choose that value, so it only helps
+  to find log and billing rows. An empty list means that the router answered
+  alone. `backends_truncated` is `true` when more than 16 backends answered.
 - `received_at` and `finished_at`: RFC 3339, UTC, milliseconds, from the router
   clock. The host can influence this clock.
 
@@ -221,7 +227,7 @@ be checked.
 | Reply | In the reply | Fetch |
 |---|---|---|
 | Every reply | `Aptos-Receipt-Id: <receipt_id>` header (random ID only) | yes |
-| SSE stream, request sent `Aptos-Receipt: inline` | Final SSE comment frame after the last event, when the stream ends normally: `: aptos-receipt <envelope JSON>` and a blank line | yes |
+| SSE stream, request sent `Aptos-Receipt: inline` | Final SSE comment frame after the last event: `: aptos-receipt <envelope JSON>` and a blank line. Only when the stream ends normally and its last event ends with a blank line, so that the frame is a segment of its own. | yes |
 | Reply that is not a stream | nothing more | yes |
 | Cancelled or cut stream | nothing (the connection is gone) | yes |
 
@@ -254,7 +260,9 @@ Reasons:
   the original request. Reply 200: `{"receipt": <envelope>, "key": <key document>}`.
   Reply 404 when the ID is unknown, the receipt expired, or the token is
   different. All three get the same answer.
-- `GET` or `POST /v1/receipts/key`: the key document. No token is necessary.
+- `GET` or `POST /v1/receipts/key`: the key document. No token is necessary. A
+  sealed client sends a `POST` with a body such as `{}`: EHBP passes a request
+  with an empty body through unsealed.
 - The store is in memory, one per router process. For each receipt it keeps the
   envelope (hashes and metadata) and an HMAC of the bearer token under a random
   per-process key. It never keeps the token.
@@ -285,22 +293,32 @@ Reasons:
 6. Check `model` and each `release_digest` against the releases that you expect.
 7. Keep the receipt, the key document and the attestation for a later dispute.
 
-The verifier in `cmd/receipt-verify` does steps 2 to 6:
+The verifier in `cmd/receipt-verify` does steps 2 to 6. It does not do step 1:
+it takes the TLS key fingerprint from the client's own attestation check (for
+example the Tinfoil SDK or Atlas).
 
-- `receipt-verify check --key key.json --receipt receipt.json --request request.body --response response.body`
-  runs offline. It does the signature, key ID, hash and prefix checks.
-- `receipt-verify key --router https://<router> --tls-fp <hex>` fetches the key
-  document on a connection pinned to the TLS key fingerprint that the client
-  verified. With `--attest --release-digest <hex>`, it first verifies the router
-  attestation itself with the router's own release verifier, and takes the TLS
-  key fingerprint from that verification.
+- `receipt-verify key -router https://<router> -tls-fp <hex> -out key.json`
+  fetches the key document with a `POST`, on a connection whose certificate key
+  must have that fingerprint. Normal certificate checks run too. It saves a key
+  record: the key document, the TLS key fingerprint and the fetch time.
+- `receipt-verify check -key key.json -receipt receipt.json -request request.body -response response.body`
+  runs offline. `-key` takes a key record or a key document. `-receipt` takes an
+  envelope or the whole reply of `POST /v1/receipts`. Without `-receipt`, it
+  reads the inline frame at the end of `-response`. It checks the signature, the
+  key ID, the request hash, and the reply hash or the prefix of a cut stream.
+  `-receipt-id`, `-model` and `-release-digest` add checks against expected
+  values. Exit code 0 means that every requested check passed.
+
+The verifier never takes the key from the receipt or the fetch reply. A fetch
+reply that names another key fails.
 
 ## 7. Anchoring hook
 
-The issuer calls `OnSigned(envelope)` for each signed receipt. The default does
-nothing. A later step can collect receipt digests into a Merkle root and record
-the root on chain, for example next to the release registry. This work adds no
-on-chain code.
+`Issuer.SetOnSigned(hook)` installs a function that the issuer calls once for
+each signed receipt, on the request goroutine. No hook is installed. A later
+step can collect receipt digests into a Merkle root and record the root on
+chain, for example next to the release registry. This work adds no on-chain
+code.
 
 ## 8. Configuration
 
@@ -311,28 +329,50 @@ the measured config:
 |---|---|---|
 | `RECEIPT_KEY_SOURCE` | `ephemeral` | `ephemeral` or `attested` |
 | `RECEIPT_ATTESTED_KEY_ID` | `receipt-signing` | ID of the attested key (`attested` only) |
-| `RECEIPT_STORE_MAX_BYTES` | `67108864` | Store size limit |
+| `RECEIPT_ATTESTED_KEY_DIR` | `/run/tinfoil/keys` | Mount point of attested keys (`attested` only) |
+| `RECEIPT_STORE_MAX_BYTES` | `67108864` | Store size limit, including an estimate of 160 bytes for each entry |
 | `RECEIPT_STORE_TTL` | `1h` | Store age limit |
+
+`tinfoil-config.yml` sets `RECEIPT_KEY_SOURCE: "ephemeral"` explicitly. The other
+values keep their defaults. The router does not start when a value is invalid,
+or when the `attested` key is missing or is not Ed25519.
 
 `shim.paths` gets `/v1/receipts` and `/v1/receipts/key`.
 
-## 9. Code plan
+## 9. Code
 
-- New package `receipts/`: key sources, payload, DSSE envelope, the request
-  recorder (body hash, reply hash, SSE chain), the store and the HTTP handlers.
-- New `cmd/receipt-verify/`.
-- `main.go`: wrap the router handler, serve the two paths, read the settings.
-- `manager/proxy.go` and `manager/http_client.go`: record the backend that
-  answered (plain proxy path, tool loop, token-count routes).
+- `receipts/`: key sources, payload, DSSE envelope, the request recorder (body
+  hash, reply hash, SSE chain), the store, the HTTP handlers and the client
+  checks (`OpenReceipt`, `CheckRequest`, `CheckResponse`, `CheckSSEPrefix`,
+  `SplitInlineReceipt`).
+- `cmd/receipt-verify/`: the verifier.
+- `receipts_wiring.go` and `main.go`: make the key at start, wrap the router
+  handler, and put the source-offer headers on the receipt paths too.
+- `manager/proxy.go` and `manager/http_client.go`: record each backend that
+  answered (plain proxy path with failover, tool loop, file conversion,
+  token-count routes). `manager/receipts.go` builds the entry.
 - `manager/verification_legacy.go` (one line), `manager/verification.go` and
   `manager/manager.go`: carry the verified release digest and repository to the
   enclave.
-- `tinfoil-config.yml`: settings and shim paths. `README.md`: one row in the
+- `tinfoil-config.yml`: setting and shim paths. `go.mod`: the EHBP module, for
+  the sealed-mode test only. `README.md`: a short section and one row in the
   modification table.
 
-Tests (no network): normal reply, stream, cancelled stream, cut stream, sealed
-mode (the EHBP middleware runs in front of the router in the test), wrong key,
-changed reply, store limits, token check, and backend failover.
+Tests (no network beyond loopback test servers):
+
+- `receipts/`: normal reply, stream with and without the inline frame,
+  cancelled stream (write error and client context), cut stream (backend
+  abort), sealed mode with the EHBP middleware of the shim in front of the
+  router, wrong key, changed reply and changed payload, fetch rules, store
+  limits, attested-key loading, the segment rule against the streaming chain,
+  and that the signer never prints its private key.
+- `manager/`: the verified digest reaches the receipt through the plain proxy
+  and through `postToEnclave`.
+- `receipts_harness_test.go` (`-tags localharness`): the full router handler
+  with a fake verified backend, streaming and not, and a 502 failover that
+  lists both replicas.
+- `cmd/receipt-verify/`: the checks, a cut-stream prefix, a forged prefix, a
+  wrong key, and the pinned key fetch with a right and a wrong fingerprint.
 
 ### Overlap with open PRs
 
@@ -340,17 +380,16 @@ Files that this work and PR #17 both change:
 
 | File | PR #17 | This work |
 |---|---|---|
-| `main.go` | two calls inside the request handler | handler registration and settings in `main()` |
+| `main.go` | two calls inside the request handler | the modification notice at the top, and the handler registration in `main()` |
 | `manager/manager.go` | `Model` fields, `addModel`, `sync` | one call in `refreshEnclave` |
 | `manager/verification_legacy.go` | most of `verifyWithin` | one field in the returned `Verification` |
 
-The changed lines do not overlap. A rebase onto #17 should be clean, but it is
-not tested yet. The `--attest` mode of the verifier calls the release verifier
-that #17 changes. After #17 merges, that mode needs the measurement pins of
-#17 too.
+The changed lines do not overlap. `manager/receipts_test.go` uses the
+verification test fixture of `manager/verification_legacy_test.go`, which #17
+also changes.
 
-PR #18 also changes `manager/verification.go`, `manager/manager.go`, `main.go`
-and `tinfoil-config.yml`, in other lines.
+PR #18 also changes `manager/verification.go`, `manager/manager.go`, `main.go`,
+`tinfoil-config.yml` and `go.mod`, in other lines.
 
 ## 10. Release
 
