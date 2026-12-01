@@ -125,7 +125,10 @@ The check runs before admission, so a refused request costs no quota.
 
 For these models the router also removes `strict` from the `function` of each tool. The tool call
 still works, but the argument schema is not enforced. `router_tool_strict_stripped_total{model}`
-counts these requests.
+counts the requests that had a `strict` other than `false` or `null`.
+
+These models are served on `/v1/chat/completions` and `/v1/completions` only. Any other route answers
+404, and the refusal counter records it with `param="route"`.
 
 The setting is read from the image's config only. A runtime config cannot change it.
 

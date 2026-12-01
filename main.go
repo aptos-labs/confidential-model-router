@@ -469,10 +469,10 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 
 	structured := structuredOutputParam(body)
 	var chosen autoroute.Candidate
-	eligible, healthy, skipped := false, false, false
+	eligible, healthy, skipped := false, false, 0
 	for i, candidate := range ranked {
 		if structured != "" && catalog.RefusesStructuredOutput(candidate.Model.Name) {
-			skipped = true
+			skipped++
 			continue
 		}
 		caller, err := callerForModel(candidate.Model.Name)
@@ -488,14 +488,15 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 		}
 		if available {
 			chosen, healthy = candidate, true
-			if i > 0 {
+			// A model skipped for structured output is not a health fallback.
+			if i > skipped {
 				manager.AutoRouteFallbacksTotal.WithLabelValues(chosen.Model.Name).Inc()
 			}
 			break
 		}
 	}
 	if !eligible {
-		if skipped {
+		if skipped > 0 {
 			return "", manager.ErrInvalidRequest.WithParam(structured).WithMessage(manager.ErrMsgAutoNoStructuredOutput, structured)
 		}
 		return "", manager.ErrModelUnavailable.WithMessage(manager.ErrMsgModelUnavailable, "auto")
@@ -967,6 +968,11 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				}
 				// Before admission, so that a refused request costs no quota.
 				if servedModel.RefusesStructuredOutput() {
+					if !structuredOutputPaths[r.URL.Path] {
+						manager.StructuredOutputRefusalsTotal.WithLabelValues(modelName, "route").Inc()
+						writeError(w, manager.ErrInvalidRequest.WithStatus(http.StatusNotFound).WithMessage(manager.ErrMsgModelRouteUnsupported, modelName))
+						return
+					}
 					if param := structuredOutputParam(body); param != "" {
 						manager.StructuredOutputRefusalsTotal.WithLabelValues(modelName, param).Inc()
 						writeError(w, manager.ErrInvalidRequest.WithParam(param).WithMessage(manager.ErrMsgStructuredOutputUnsupported, modelName, param))
@@ -1092,6 +1098,13 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		if !found {
 			em.ReportUnknownModel(apiKey, modelName)
 			writeError(w, manager.ErrModelNotFound.WithMessage(manager.ErrMsgModelNotFound, modelName))
+			return
+		}
+		// The audio, speech, realtime, video and file routes reach this point
+		// without the JSON route check.
+		if model.RefusesStructuredOutput() && !structuredOutputPaths[r.URL.Path] {
+			manager.StructuredOutputRefusalsTotal.WithLabelValues(modelName, "route").Inc()
+			writeError(w, manager.ErrInvalidRequest.WithStatus(http.StatusNotFound).WithMessage(manager.ErrMsgModelRouteUnsupported, modelName))
 			return
 		}
 

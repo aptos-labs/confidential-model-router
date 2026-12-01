@@ -62,6 +62,7 @@ const (
 
 	ErrMsgStructuredOutputUnsupported = "The model '%s' does not support structured output. Remove '%s' from the request or use another model."
 	ErrMsgAutoNoStructuredOutput      = "Model 'auto' has no model available for '%s'."
+	ErrMsgModelRouteUnsupported       = "The model '%s' is not available on this route."
 
 	ErrMsgTokenRateLimited = "Rate limit reached for tokens. Retry after %d seconds."
 

@@ -3,7 +3,21 @@ package main
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/tinfoilsh/confidential-model-router/config"
 )
+
+// The shipped config must keep the setting on glm-5.3. YAML ignores an
+// unknown key, so a typo would turn the rule off without an error.
+func TestShippedConfigRefusesStructuredOutputForGLM(t *testing.T) {
+	cfg, err := config.FromBytes(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if glm, ok := cfg.Models["glm-5.3"]; !ok || !glm.RefuseStructuredOutput {
+		t.Fatal("config.yml must set refuse_structured_output on glm-5.3; remove this test only with the setting")
+	}
+}
 
 func TestStructuredOutputParam(t *testing.T) {
 	cases := []struct {
@@ -51,7 +65,8 @@ func TestStripToolStrict(t *testing.T) {
 		{"tools without strict", `{"tools":[{"type":"function","function":{"name":"f"}}]}`, `{"tools":[{"function":{"name":"f"},"type":"function"}]}`, false},
 		{"strict true", `{"tools":[{"type":"function","function":{"name":"f","strict":true}}]}`, `{"tools":[{"function":{"name":"f"},"type":"function"}]}`, true},
 		{"strict as text and number", `{"tools":[{"function":{"name":"f","strict":"true"}},{"function":{"name":"g","strict":1}}]}`, `{"tools":[{"function":{"name":"f"}},{"function":{"name":"g"}}]}`, true},
-		{"strict false", `{"tools":[{"function":{"name":"f","strict":false}}]}`, `{"tools":[{"function":{"name":"f"}}]}`, true},
+		{"strict false", `{"tools":[{"function":{"name":"f","strict":false}}]}`, `{"tools":[{"function":{"name":"f"}}]}`, false},
+		{"strict null", `{"tools":[{"function":{"name":"f","strict":null}}]}`, `{"tools":[{"function":{"name":"f"}}]}`, false},
 		{"strict outside function", `{"tools":[{"strict":true,"function":{"name":"f"}}]}`, `{"tools":[{"function":{"name":"f"},"strict":true}]}`, false},
 		{"malformed tools", `{"tools":["f",{"function":"g"}]}`, `{"tools":["f",{"function":"g"}]}`, false},
 	}

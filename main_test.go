@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/tinfoilsh/confidential-model-router/autoroute"
 	"github.com/tinfoilsh/confidential-model-router/manager"
 	"github.com/tinfoilsh/confidential-model-router/toolruntime"
@@ -788,10 +789,15 @@ func TestResolveAutoModel_StructuredOutputSkipsRefusingModels(t *testing.T) {
 		t.Fatalf("strict tools: resolved = %q, %v; want smart-text, which removes strict", resolved, err)
 	}
 
+	fallbacks := manager.AutoRouteFallbacksTotal.WithLabelValues("smart-vision")
+	before := testutil.ToFloat64(fallbacks)
 	structured := map[string]any{"model": "auto", "response_format": map[string]any{"type": "json_object"}}
 	resolved, err = resolveAutoModel(catalog, header, "/v1/chat/completions", structured, autoTestOrg(""))
 	if err != nil || resolved != "smart-vision" {
 		t.Fatalf("structured request: resolved = %q, %v; want smart-vision", resolved, err)
+	}
+	if got := testutil.ToFloat64(fallbacks) - before; got != 0 {
+		t.Fatalf("a structured-output skip counted %v health fallbacks, want 0", got)
 	}
 }
 
