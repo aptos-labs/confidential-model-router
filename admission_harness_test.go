@@ -351,19 +351,26 @@ func TestAdmissionHandlerScopesMediaIDs(t *testing.T) {
 	if other := chat("tk_other", "", content); other == first {
 		t.Fatal("two callers share a media id")
 	}
-	if user := chat("tk_test", `"user_cache_secret":"user-1",`, content); user == first {
+	user := chat("tk_test", `"user_cache_secret":"user-1",`, content)
+	if user == first {
 		t.Fatal("the user cache secret did not change the media id")
 	}
-	// One id for one caller, whatever field carries it.
+	// One id for one caller, whatever field, depth or path carries it.
+	const textList = `{"role":"assistant","content":[{"type":"input_image","text":[{"type":"image_url","image_url":null,"uuid":"img-1"}]}]}`
 	for name, got := range map[string]string{
 		"reasoning":       chat("tk_test", "", reasoning),
 		"batch":           send("/v1/chat/completions", "tk_test", `"model":"gpt-oss-120b","messages":[[`+content+`]]`),
 		"responses input": send("/v1/responses", "tk_test", `"model":"gpt-oss-120b","input":[`+reasoning+`]`),
+		"responses text":  send("/v1/responses", "tk_test", `"model":"gpt-oss-120b","input":[`+textList+`]`),
 		"speech":          send("/v1/audio/speech", "tk_test", `"input":"hi","messages":[`+content+`]`),
 	} {
 		if got != first {
 			t.Errorf("%s: media id %q, want %q", name, got, first)
 		}
+	}
+	// The speech path must also scope before it removes the secret.
+	if got := send("/v1/audio/speech", "tk_test", `"input":"hi","user_cache_secret":"user-1","messages":[`+content+`]`); got != user {
+		t.Errorf("speech with a user cache secret: media id %q, want %q", got, user)
 	}
 }
 

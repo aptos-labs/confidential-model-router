@@ -7,70 +7,73 @@ import (
 	"github.com/tinfoilsh/confidential-model-router/cachesalt"
 )
 
-// mediaIDDomainTag namespaces media id derivation. cachesalt.Sum hashes the
-// tag unframed, so this tag and cachesalt.SaltDomainTag must not be a prefix
-// of each other.
-const mediaIDDomainTag = "tinfoil/media-id/v1"
+// Domain tags of the media id derivation. cachesalt.Sum hashes a tag
+// unframed, so no tag here or in cachesalt may be a prefix of another.
+const (
+	mediaScopeDomainTag = "tinfoil/media-scope/v1"
+	mediaIDDomainTag    = "tinfoil/media-id/v1"
+)
 
 // mediaIDRoots are the body fields that hold chat messages or Responses input
 // items.
 var mediaIDRoots = []string{"messages", "input"}
 
-// scopeMediaIDs binds each media id in a request to its caller. vLLM takes
-// the "uuid" of a content part as the key of its multimodal processor cache,
-// which all callers share. A client must not choose that key, for the same
-// reason that it must not choose cache_salt.
+// toolArgumentsField holds the arguments of a tool call. They are the
+// client's data, and the engine does not parse them as content parts.
+const toolArgumentsField = "arguments"
+
+// scopeMediaIDs binds the media ids in the messages of a request to the
+// caller. vLLM takes the "uuid" of a content part as the key of its
+// multimodal processor cache, which all callers share. A client must not
+// choose that key, for the same reason that it must not choose cache_salt.
 //
 // Each uuid becomes a digest of the caller's cache identity, the caller's
 // user_cache_secret and the client's value. One caller keeps a stable id.
-// Two callers never get the same id. The uuid is removed when the caller has
-// no identity.
+// Two callers with different identities get different ids. The uuid is
+// removed when the caller has no identity.
 //
-// The rule covers the messages of "messages" and "input". In a message it
-// covers each object that is a field value, and each object in a list that is
-// a field value. vLLM reads content parts from "content", and it also parses
-// "reasoning" as a part when that field is an object. The rule names no
-// field, so it also covers a field that a later engine version parses as a
-// part. It does not go deeper: the arguments of a tool call stay as they are.
+// The rule covers every object at any depth under "messages" and "input",
+// with one exception: it does not enter a field named "arguments". It names
+// no other field and no depth, because the engine reads content parts from
+// more places than "content": for example from "reasoning", from the output
+// of a tool, and from a "text" field that holds a list. Other request types
+// that carry content parts outside these two fields are not covered.
+//
+// The identity and the secret are hashed one time for a request, so the work
+// does not grow with their length for each uuid.
 //
 // Call it one time for each request: a second call changes the ids again.
 // Call it before applyCacheSalt, which removes user_cache_secret.
 func scopeMediaIDs(body map[string]any, apiKey string) {
-	identity := cacheSaltIdentity(apiKey)
-	secret, _ := body["user_cache_secret"].(string)
+	scope := ""
+	if identity := cacheSaltIdentity(apiKey); identity != "" {
+		secret, _ := body["user_cache_secret"].(string)
+		sum := cachesalt.Sum(mediaScopeDomainTag, identity, secret)
+		scope = string(sum[:])
+	}
 	for _, root := range mediaIDRoots {
-		scopeMessages(body[root], identity, secret)
+		scopeMediaTree(body[root], scope)
 	}
 }
 
-// scopeMessages takes a list of messages. A batch request holds a list of
-// such lists, so a list entry can be a list again.
-func scopeMessages(value any, identity, secret string) {
-	entries, _ := value.([]any)
-	for _, entry := range entries {
-		switch entry := entry.(type) {
-		case []any:
-			scopeMessages(entry, identity, secret)
-		case map[string]any:
-			for _, field := range entry {
-				switch field := field.(type) {
-				case map[string]any:
-					scopeMediaID(field, identity, secret)
-				case []any:
-					for _, part := range field {
-						scopeMediaID(part, identity, secret)
-					}
-				}
+// scopeMediaTree walks lists and objects. The JSON decoder bounds the depth.
+func scopeMediaTree(value any, scope string) {
+	switch value := value.(type) {
+	case []any:
+		for _, entry := range value {
+			scopeMediaTree(entry, scope)
+		}
+	case map[string]any:
+		scopeMediaID(value, scope)
+		for name, field := range value {
+			if name != toolArgumentsField {
+				scopeMediaTree(field, scope)
 			}
 		}
 	}
 }
 
-func scopeMediaID(part any, identity, secret string) {
-	fields, ok := part.(map[string]any)
-	if !ok {
-		return
-	}
+func scopeMediaID(fields map[string]any, scope string) {
 	// vLLM reads a null uuid as "no uuid" and hashes the media instead.
 	id, ok := fields["uuid"]
 	if !ok || id == nil {
@@ -87,10 +90,10 @@ func scopeMediaID(part any, identity, secret string) {
 		}
 		value = string(encoded)
 	}
-	if identity == "" {
+	if scope == "" {
 		delete(fields, "uuid")
 		return
 	}
-	sum := cachesalt.Sum(mediaIDDomainTag, identity, secret, value)
+	sum := cachesalt.Sum(mediaIDDomainTag, scope, value)
 	fields["uuid"] = base64.RawURLEncoding.EncodeToString(sum[:])
 }

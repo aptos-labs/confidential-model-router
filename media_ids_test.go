@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const mediaPartsJSON = `[` +
@@ -43,10 +45,11 @@ func TestScopeMediaIDsBindsTheIDToTheCaller(t *testing.T) {
 	again := scopedParts(t, body, "key-a", "messages", "content")
 	other := scopedParts(t, body, "key-b", "messages", "content")
 
-	// The construction is pinned: this value comes from an independent
-	// implementation of SHA-256("tinfoil/media-id/v1" ‖ lp("key-a") ‖ lp("")
-	// ‖ lp("img-1")). A change gives every caller new ids.
-	const want = "pJqnfz064DSPNEghkFeNP65alMimrkQXbbELfDhq6lU"
+	// The construction is pinned. This value comes from an independent
+	// implementation: scope = SHA-256("tinfoil/media-scope/v1" ‖ lp("key-a")
+	// ‖ lp("")), id = SHA-256("tinfoil/media-id/v1" ‖ lp(scope) ‖
+	// lp("img-1")). A change gives every caller new ids.
+	const want = "SHy5LM48qTSnrHWjLxLwIB2fDsXVjs3cVfUjoW304HE"
 	if id, _ := partUUID(t, first[1]); id != want {
 		t.Fatalf("scoped uuid = %v, want %s", id, want)
 	}
@@ -81,7 +84,7 @@ func TestScopeMediaIDsBindsTheIDToTheCaller(t *testing.T) {
 }
 
 func TestScopeMediaIDsCoversEachRequestShape(t *testing.T) {
-	const scoped = "pJqnfz064DSPNEghkFeNP65alMimrkQXbbELfDhq6lU"
+	const scoped = "SHy5LM48qTSnrHWjLxLwIB2fDsXVjs3cVfUjoW304HE"
 	part := `{"type":"input_image","image_url":"data:image/png;base64,AA==","uuid":"img-1"}`
 	// vLLM parses "reasoning" as a content part when it is an object of this
 	// type, and a part with a uuid and a media key becomes that media.
@@ -94,11 +97,19 @@ func TestScopeMediaIDsCoversEachRequestShape(t *testing.T) {
 		"chat field of any name":  `{"messages":[{"role":"user","content":"x","later_field":[` + part + `]}]}`,
 		"chat content as object":  `{"messages":[{"role":"user","content":` + part + `}]}`,
 		"chat batch":              `{"messages":[[` + message + `],[` + message + `]]}`,
+		"chat lists three deep":   `{"messages":[[[` + message + `]]]}`,
+		"chat part as message":    `{"messages":[` + part + `]}`,
+		"chat any depth":          `{"messages":[{"role":"user","content":[{"a":{"b":[{"c":{"d":[` + part + `]}}]}}]}]}`,
 		"responses content":       `{"input":[` + message + `]}`,
 		"responses reasoning":     `{"input":[{"role":"assistant","content":"x","reasoning":` + reasoning + `}]}`,
 		"responses tool output":   `{"input":[{"type":"function_call_output","call_id":"c","output":[` + part + `]}]}`,
 		"responses custom output": `{"input":[{"type":"custom_tool_call_output","call_id":"c","output":[` + part + `]}]}`,
-		"embeddings batch":        `{"input":[[` + message + `]]}`,
+		// vLLM takes content[0].text of an assistant item as the message
+		// content, and it does not require a string there.
+		"responses text as part list":  `{"input":[{"role":"assistant","content":[{"type":"input_image","text":[` + part + `]}]}]}`,
+		"responses typed item as well": `{"input":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":[` + part + `]}]}]}`,
+		"responses input as object":    `{"input":` + message + `}`,
+		"embeddings batch":             `{"input":[[` + message + `]]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			decoded, err := decodeJSONBody([]byte(body))
@@ -128,14 +139,14 @@ func TestScopeMediaIDsFollowsTheUserCacheSecret(t *testing.T) {
 	user1, _ := partUUID(t, scopedParts(t, body(`"user-1"`), "key-a", "messages", "content")[0])
 	user2, _ := partUUID(t, scopedParts(t, body(`"user-2"`), "key-a", "messages", "content")[0])
 	tenant, _ := partUUID(t, scopedParts(t, body(`7`), "key-a", "messages", "content")[0])
-	if user1 != "xn_iBdi0qWcADXOfQEQNHv-i-p-1kUY9TSNd6pygWLw" {
+	if user1 != "Au2cZX20YcWatRwpUn7FvWUcPbpIsBZ7xh8QAw2DTS0" {
 		t.Fatalf("uuid for user-1 = %v", user1)
 	}
 	if user2 == user1 {
 		t.Fatal("two user cache secrets share a media id")
 	}
 	// A secret that is not a string counts as absent, as for cache_salt.
-	if tenant != "pJqnfz064DSPNEghkFeNP65alMimrkQXbbELfDhq6lU" {
+	if tenant != "SHy5LM48qTSnrHWjLxLwIB2fDsXVjs3cVfUjoW304HE" {
 		t.Fatalf("uuid with no usable secret = %v", tenant)
 	}
 
@@ -163,18 +174,19 @@ func TestScopeMediaIDsRemovesTheIDWithNoCaller(t *testing.T) {
 	}
 }
 
-// The rule stops at the objects that can be content parts. A uuid in tool
-// call arguments, in a schema or outside the messages is the client's data.
+// The rule covers "messages" and "input" only, and it does not enter tool
+// call arguments. A uuid in those places is the client's data.
 func TestScopeMediaIDsLeavesOtherFieldsAlone(t *testing.T) {
 	const bodyJSON = `{"uuid":"top","metadata":{"uuid":"meta"},` +
 		`"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"uuid":{"type":"string"}}}}}],` +
 		`"response_format":{"type":"json_schema","json_schema":{"name":"n","schema":{"properties":{"uuid":{"type":"string"}}}}},` +
 		`"messages":[` +
-		`{"role":"assistant","uuid":"message","content":"text",` +
-		`"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":{"uuid":"argument"}}}]},` +
-		`{"role":"user","content":[{"type":"text","text":"t","nested":{"uuid":"nested"}}]},` +
+		`{"role":"assistant","content":"text",` +
+		`"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":{"uuid":"argument","deep":[{"uuid":"argument"}]}}},` +
+		`{"id":"d","type":"function","function":{"name":"f","arguments":"{\"uuid\":\"argument text\"}"}}]},` +
+		`{"role":"user","content":[{"type":"text","text":"a uuid in text: {\"uuid\":\"text\"}"}]},` +
 		`"not an object"],` +
-		`"input":"text"}`
+		`"input":[{"type":"function_call","call_id":"c","name":"f","arguments":{"uuid":"argument"}},"text",7,null]}`
 	body, err := decodeJSONBody([]byte(bodyJSON))
 	if err != nil {
 		t.Fatal(err)
@@ -199,8 +211,35 @@ func TestScopeMediaIDsLeavesOtherFieldsAlone(t *testing.T) {
 	scopeMediaIDs(nil, "key-a")
 }
 
+// The identity and the secret can be long, and a body can hold many uuids.
+// The work must not be the product of the two.
+func TestScopeMediaIDsCostDoesNotMultiply(t *testing.T) {
+	const parts = 20000
+	content := make([]any, parts)
+	for i := range content {
+		content[i] = map[string]any{"type": "image_url", "image_url": nil, "uuid": json.Number(strconv.Itoa(i))}
+	}
+	body := map[string]any{
+		"user_cache_secret": strings.Repeat("s", 4<<20),
+		"messages":          []any{map[string]any{"role": "user", "content": content}},
+	}
+	// One digest of the secret for each uuid is 80 GB of hashing here.
+	start := time.Now()
+	scopeMediaIDs(body, strings.Repeat("k", 1<<20))
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("scoping %d uuids took %s", parts, elapsed)
+	}
+	seen := make(map[any]bool, parts)
+	for _, part := range content {
+		seen[part.(map[string]any)["uuid"]] = true
+	}
+	if len(seen) != parts {
+		t.Fatalf("%d different ids for %d uuids", len(seen), parts)
+	}
+}
+
 func TestInputTokensScopeMediaIDs(t *testing.T) {
-	const scoped = "pJqnfz064DSPNEghkFeNP65alMimrkQXbbELfDhq6lU"
+	const scoped = "SHy5LM48qTSnrHWjLxLwIB2fDsXVjs3cVfUjoW304HE"
 	for path, tc := range map[string]struct {
 		fields string
 		// The Responses builder copies allowlisted part fields only, so
