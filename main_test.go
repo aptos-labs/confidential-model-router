@@ -801,6 +801,32 @@ func TestResolveAutoModel_StructuredOutputSkipsRefusingModels(t *testing.T) {
 	}
 }
 
+func TestResolveAutoModel_OtherRoutesSkipRefusingModels(t *testing.T) {
+	catalog := fakeCatalog{
+		models:   autoTestCatalog(),
+		healthy:  allHealthy(autoTestCatalog()),
+		refusing: map[string]bool{"smart-text": true},
+	}
+	header := http.Header{}
+	header.Set(autoroute.IntelligenceHeader, "100")
+	resolved, err := resolveAutoModel(catalog, header, "/v1/responses", map[string]any{"model": "auto"}, autoTestOrg(""))
+	if err != nil || resolved != "smart-vision" {
+		t.Fatalf("/v1/responses: resolved = %q, %v; want smart-vision", resolved, err)
+	}
+
+	models := autoTestCatalog()
+	refusing := make(map[string]bool, len(models))
+	for _, m := range models {
+		refusing[m.Name] = true
+	}
+	none := fakeCatalog{models: models, healthy: allHealthy(models), refusing: refusing}
+	_, err = resolveAutoModel(none, header, "/v1/responses", map[string]any{"model": "auto"}, autoTestOrg(""))
+	var apiErr *manager.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("err = %v; want a 404 when no model serves the route", err)
+	}
+}
+
 func TestResolveAutoModel_StructuredOutputWithoutAModel(t *testing.T) {
 	models := autoTestCatalog()
 	refusing := make(map[string]bool, len(models))

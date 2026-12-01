@@ -443,8 +443,9 @@ type autoRouteCatalog interface {
 // the per-effort scores the control plane publishes; candidates are walked in
 // order of fit until one has a healthy enclave, so an outage on the best match
 // degrades to the next-best rather than failing. Requests carrying images or
-// files only consider multimodal models, and requests that ask for structured
-// output skip the models that refuse it. The chosen effort is written into
+// files only consider multimodal models. Requests that ask for structured
+// output, and requests on a route other than chat or completions, skip the
+// models that refuse structured output. The chosen effort is written into
 // body using the model's own reasoning parameters, overriding any effort the
 // client sent, and body["model"] is rewritten. When nothing is healthy the
 // best-fit eligible candidate is still returned so normal serving surfaces the error.
@@ -468,10 +469,11 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 	}
 
 	structured := structuredOutputParam(body)
+	route := structuredOutputPaths[path]
 	var chosen autoroute.Candidate
 	eligible, healthy, skipped := false, false, 0
 	for i, candidate := range ranked {
-		if structured != "" && catalog.RefusesStructuredOutput(candidate.Model.Name) {
+		if (structured != "" || !route) && catalog.RefusesStructuredOutput(candidate.Model.Name) {
 			skipped++
 			continue
 		}
@@ -496,8 +498,11 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 		}
 	}
 	if !eligible {
-		if skipped > 0 {
+		if skipped > 0 && structured != "" {
 			return "", manager.ErrInvalidRequest.WithParam(structured).WithMessage(manager.ErrMsgAutoNoStructuredOutput, structured)
+		}
+		if skipped > 0 {
+			return "", manager.ErrInvalidRequest.WithStatus(http.StatusNotFound).WithMessage(manager.ErrMsgAutoNoRoute)
 		}
 		return "", manager.ErrModelUnavailable.WithMessage(manager.ErrMsgModelUnavailable, "auto")
 	}
