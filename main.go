@@ -434,6 +434,7 @@ func ensureStreamingUsageOptions(body map[string]any, headers http.Header) {
 type autoRouteCatalog interface {
 	AutoRouteCatalog() []autoroute.Model
 	AutoRouteStatus(modelName string, caller manager.Caller) (eligible, healthy bool)
+	RefusesStructuredOutput(modelName string) bool
 }
 
 // resolveAutoModel replaces model "auto" with a concrete model and reasoning
@@ -442,7 +443,8 @@ type autoRouteCatalog interface {
 // the per-effort scores the control plane publishes; candidates are walked in
 // order of fit until one has a healthy enclave, so an outage on the best match
 // degrades to the next-best rather than failing. Requests carrying images or
-// files only consider multimodal models. The chosen effort is written into
+// files only consider multimodal models, and requests that ask for structured
+// output skip the models that refuse it. The chosen effort is written into
 // body using the model's own reasoning parameters, overriding any effort the
 // client sent, and body["model"] is rewritten. When nothing is healthy the
 // best-fit eligible candidate is still returned so normal serving surfaces the error.
@@ -465,9 +467,14 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 		return "", manager.ErrInvalidRequest.WithParam("model").WithMessage(manager.ErrMsgAutoNoScores)
 	}
 
+	structured := structuredOutputParam(body)
 	var chosen autoroute.Candidate
-	eligible, healthy := false, false
+	eligible, healthy, skipped := false, false, false
 	for i, candidate := range ranked {
+		if structured != "" && catalog.RefusesStructuredOutput(candidate.Model.Name) {
+			skipped = true
+			continue
+		}
 		caller, err := callerForModel(candidate.Model.Name)
 		if err != nil {
 			return "", err
@@ -488,6 +495,9 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 		}
 	}
 	if !eligible {
+		if skipped {
+			return "", manager.ErrInvalidRequest.WithParam(structured).WithMessage(manager.ErrMsgAutoNoStructuredOutput, structured)
+		}
 		return "", manager.ErrModelUnavailable.WithMessage(manager.ErrMsgModelUnavailable, "auto")
 	}
 
@@ -949,9 +959,16 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				// loop) so they all reuse this request's context and
 				// reservation pools. Unknown models must 404 without being
 				// counted against anyone's quota.
-				if _, found := em.GetModel(modelName); !found {
+				servedModel, found := em.GetModel(modelName)
+				if !found {
 					em.ReportUnknownModel(apiKey, modelName)
 					writeError(w, manager.ErrModelNotFound.WithMessage(manager.ErrMsgModelNotFound, modelName))
+					return
+				}
+				// Before admission, so that a refused request costs no quota.
+				if param := structuredOutputParam(body); param != "" && servedModel.RefusesStructuredOutput() {
+					manager.StructuredOutputRefusalsTotal.WithLabelValues(modelName, param).Inc()
+					writeError(w, manager.ErrInvalidRequest.WithParam(param).WithMessage(manager.ErrMsgStructuredOutputUnsupported, modelName, param))
 					return
 				}
 				if !admit() {

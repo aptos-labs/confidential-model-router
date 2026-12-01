@@ -101,6 +101,30 @@ token at redirect destinations. Backend metrics polling continues to use its
 separate `--metrics-api-key` / `METRICS_API_KEY` monitoring credential; it never
 uses `backend_auth_env`. This option does not alter attestation or TLS pinning.
 
+## Structured output per model
+
+A model can refuse the requests that ask for structured output:
+
+```yaml
+models:
+  example-model:
+    repo: owner/model
+    refuse_structured_output: true
+```
+
+The router then answers 400 (`invalid_request_error`) to a request for that model that sets one of
+these fields. The error's `param` names the field.
+
+- `response_format` with a type other than `text`
+- `structured_outputs`
+- `tool_choice` set to `required` or to a named function
+- `tools` with a function that sets `strict` to a value other than `false` or `null`
+
+The check runs before admission, so a refused request costs no quota.
+`router_structured_output_refusals_total{model,param}` counts the refused requests. A request for
+`model: "auto"` that sets one of these fields skips the models that refuse it. The setting is read
+from the image's config only. A runtime config cannot change it.
+
 ## Reporting Vulnerabilities
 
 Please report security vulnerabilities by either:

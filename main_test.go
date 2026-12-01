@@ -601,9 +601,10 @@ func TestDetectToolProfiles(t *testing.T) {
 
 // fakeCatalog is an autoRouteCatalog backed by fixed models and health.
 type fakeCatalog struct {
-	models  []autoroute.Model
-	healthy map[string]bool
-	owners  map[string]string
+	models   []autoroute.Model
+	healthy  map[string]bool
+	owners   map[string]string
+	refusing map[string]bool
 }
 
 func (f fakeCatalog) AutoRouteCatalog() []autoroute.Model { return f.models }
@@ -612,6 +613,8 @@ func (f fakeCatalog) AutoRouteStatus(name string, caller manager.Caller) (eligib
 	eligible = owner == "" || owner == caller.OrgID
 	return eligible, eligible && f.healthy[name]
 }
+
+func (f fakeCatalog) RefusesStructuredOutput(name string) bool { return f.refusing[name] }
 
 func autoTestOrg(orgID string) func(string) (manager.Caller, error) {
 	return func(string) (manager.Caller, error) { return manager.Caller{OrgID: orgID}, nil }
@@ -759,6 +762,44 @@ func TestResolveAutoModel_FallsBackWhenBestFitUnhealthy(t *testing.T) {
 	}
 	if _, ok := body["chat_template_kwargs"]; ok {
 		t.Fatal("model without reasoning params must not receive kwargs")
+	}
+}
+
+func TestResolveAutoModel_StructuredOutputSkipsRefusingModels(t *testing.T) {
+	catalog := fakeCatalog{
+		models:   autoTestCatalog(),
+		healthy:  allHealthy(autoTestCatalog()),
+		refusing: map[string]bool{"smart-text": true},
+	}
+	header := http.Header{}
+	header.Set(autoroute.IntelligenceHeader, "100")
+
+	plain := map[string]any{"model": "auto"}
+	resolved, err := resolveAutoModel(catalog, header, "/v1/chat/completions", plain, autoTestOrg(""))
+	if err != nil || resolved != "smart-text" {
+		t.Fatalf("plain request: resolved = %q, %v; want smart-text", resolved, err)
+	}
+
+	structured := map[string]any{"model": "auto", "response_format": map[string]any{"type": "json_object"}}
+	resolved, err = resolveAutoModel(catalog, header, "/v1/chat/completions", structured, autoTestOrg(""))
+	if err != nil || resolved != "smart-vision" {
+		t.Fatalf("structured request: resolved = %q, %v; want smart-vision", resolved, err)
+	}
+}
+
+func TestResolveAutoModel_StructuredOutputWithoutAModel(t *testing.T) {
+	models := autoTestCatalog()
+	refusing := make(map[string]bool, len(models))
+	for _, m := range models {
+		refusing[m.Name] = true
+	}
+	catalog := fakeCatalog{models: models, healthy: allHealthy(models), refusing: refusing}
+	body := map[string]any{"model": "auto", "tool_choice": "required"}
+
+	_, err := resolveAutoModel(catalog, http.Header{}, "/v1/chat/completions", body, autoTestOrg(""))
+	var apiErr *manager.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Param != "tool_choice" {
+		t.Fatalf("err = %v; want a 400 for tool_choice", err)
 	}
 }
 
