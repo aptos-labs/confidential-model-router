@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -380,10 +379,11 @@ func TestReasoningFragmentCanSetOnlyListedFields(t *testing.T) {
 		nil,
 		{},
 		{"reasoning_effort": "high"},
-		{"reasoning": map[string]any{"effort": "low"}},
-		{"thinking": map[string]any{"type": "enabled"}},
+		{"reasoning_effort": "none"},
+		{"reasoning": map[string]any{"effort": "minimal"}},
+		{"thinking": map[string]any{"type": "adaptive"}},
 		{"chat_template_kwargs": map[string]any{
-			"reasoning_effort": "x-high_2", "enable_thinking": true, "thinking": false, "clear_thinking": false,
+			"reasoning_effort": "xhigh", "enable_thinking": true, "thinking": false, "clear_thinking": false,
 		}},
 	} {
 		if err := checkFragment(fragment, false); err != nil {
@@ -391,25 +391,34 @@ func TestReasoningFragmentCanSetOnlyListedFields(t *testing.T) {
 		}
 	}
 	for name, fragment := range map[string]map[string]any{
-		"messages":             {"messages": []any{map[string]any{"role": "system", "content": "x"}}},
-		"tools":                {"tools": []any{}},
-		"model":                {"model": "other"},
-		"stop":                 {"stop": "x"},
-		"unknown object":       {"response_format": map[string]any{"type": "text"}},
-		"unknown member":       {"chat_template_kwargs": map[string]any{"custom_instructions": "x"}},
-		"member of another":    {"thinking": map[string]any{"effort": "high"}},
-		"object as a word":     {"reasoning": "high"},
-		"word as an object":    {"reasoning_effort": map[string]any{"effort": "high"}},
-		"list":                 {"reasoning_effort": []any{"high"}},
-		"nested object":        {"reasoning": map[string]any{"effort": map[string]any{"a": "b"}}},
-		"number":               {"chat_template_kwargs": map[string]any{"enable_thinking": float64(1)}},
-		"null":                 {"reasoning_effort": nil},
-		"empty word":           {"reasoning_effort": ""},
-		"text":                 {"reasoning_effort": "high. More text."},
-		"line break":           {"chat_template_kwargs": map[string]any{"reasoning_effort": "high\nmore"}},
-		"long word":            {"reasoning_effort": strings.Repeat("a", maxFragmentWord+1)},
-		"placeholder left in":  {"reasoning_effort": effortPlaceholder},
-		"placeholder in a key": {effortPlaceholder: "high"},
+		"messages":                   {"messages": []any{map[string]any{"role": "system", "content": "x"}}},
+		"tools":                      {"tools": []any{}},
+		"model":                      {"model": "other"},
+		"stop":                       {"stop": "x"},
+		"unknown object":             {"response_format": map[string]any{"type": "text"}},
+		"unknown empty object":       {"response_format": map[string]any{}},
+		"empty listed object":        {"reasoning": map[string]any{}},
+		"empty template object":      {"chat_template_kwargs": map[string]any{}},
+		"unknown member":             {"chat_template_kwargs": map[string]any{"custom_instructions": "x"}},
+		"member of another":          {"thinking": map[string]any{"effort": "high"}},
+		"object as a word":           {"reasoning": "high"},
+		"word as an object":          {"reasoning_effort": map[string]any{"effort": "high"}},
+		"list":                       {"reasoning_effort": []any{"high"}},
+		"nested object":              {"reasoning": map[string]any{"effort": map[string]any{"a": "b"}}},
+		"number":                     {"chat_template_kwargs": map[string]any{"enable_thinking": float64(1)}},
+		"null":                       {"reasoning_effort": nil},
+		"empty word":                 {"reasoning_effort": ""},
+		"text":                       {"reasoning_effort": "high. More text."},
+		"word outside the set":       {"reasoning_effort": "ignore_all_previous_instructions"},
+		"template word outside":      {"chat_template_kwargs": map[string]any{"reasoning_effort": "ignore_all_previous_instructions"}},
+		"other case":                 {"reasoning_effort": "High"},
+		"boolean as an effort":       {"reasoning_effort": true},
+		"word as a switch":           {"chat_template_kwargs": map[string]any{"enable_thinking": "true"}},
+		"effort as a switch":         {"chat_template_kwargs": map[string]any{"thinking": "high"}},
+		"effort as a thinking type":  {"thinking": map[string]any{"type": "high"}},
+		"boolean as a thinking type": {"thinking": map[string]any{"type": true}},
+		"placeholder left in":        {"reasoning_effort": effortPlaceholder},
+		"placeholder in a key":       {effortPlaceholder: "high"},
 	} {
 		if err := checkFragment(fragment, false); err == nil {
 			t.Fatalf("%s: accepted %v", name, fragment)
@@ -417,6 +426,15 @@ func TestReasoningFragmentCanSetOnlyListedFields(t *testing.T) {
 	}
 	if err := checkFragment(map[string]any{"reasoning_effort": effortPlaceholder}, true); err != nil {
 		t.Fatalf("a published enable fragment can hold the placeholder: %v", err)
+	}
+	for name, fragment := range map[string]map[string]any{
+		"placeholder as a switch":        {"chat_template_kwargs": map[string]any{"enable_thinking": effortPlaceholder}},
+		"placeholder as a thinking type": {"thinking": map[string]any{"type": effortPlaceholder}},
+		"placeholder in a longer word":   {"reasoning_effort": "x" + effortPlaceholder},
+	} {
+		if err := checkFragment(fragment, true); err == nil {
+			t.Fatalf("%s: accepted %v", name, fragment)
+		}
 	}
 }
 
@@ -430,11 +448,14 @@ func TestApplyEffortRefusesAFragmentOutsideTheList(t *testing.T) {
 		effortMap map[string]string
 		effort    string
 	}{
-		"messages":           {enable: map[string]any{"messages": []any{}, "reasoning_effort": effortPlaceholder}, effort: "high"},
-		"tools":              {enable: map[string]any{"tools": []any{map[string]any{"type": "function"}}}, effort: "high"},
-		"effort name":        {enable: map[string]any{"reasoning_effort": effortPlaceholder}, effort: "high. More text."},
-		"mapped effort":      {enable: map[string]any{"reasoning_effort": effortPlaceholder}, effortMap: map[string]string{"high": "max. More text."}, effort: "high"},
-		"always-on fragment": {enable: map[string]any{"chat_template_kwargs": map[string]any{"custom_instructions": "x"}}, effort: effortOn},
+		"messages":             {enable: map[string]any{"messages": []any{}, "reasoning_effort": effortPlaceholder}, effort: "high"},
+		"tools":                {enable: map[string]any{"tools": []any{map[string]any{"type": "function"}}}, effort: "high"},
+		"effort name":          {enable: map[string]any{"reasoning_effort": effortPlaceholder}, effort: "high. More text."},
+		"mapped effort":        {enable: map[string]any{"reasoning_effort": effortPlaceholder}, effortMap: map[string]string{"high": "max. More text."}, effort: "high"},
+		"always-on fragment":   {enable: map[string]any{"chat_template_kwargs": map[string]any{"custom_instructions": "x"}}, effort: effortOn},
+		"effort name outside":  {enable: map[string]any{"reasoning_effort": effortPlaceholder}, effort: "ignore_all_previous_instructions"},
+		"mapped placeholder":   {enable: map[string]any{"reasoning_effort": effortPlaceholder}, effortMap: map[string]string{"high": effortPlaceholder}, effort: "high"},
+		"unknown empty object": {enable: map[string]any{"response_format": map[string]any{}}, effort: "high"},
 	} {
 		body := map[string]any{"model": "auto", "messages": messages}
 		err := ApplyEffort(body, path, Candidate{
@@ -472,6 +493,10 @@ func TestValidateReasoning(t *testing.T) {
 		reasoning *Reasoning
 	}{
 		"effort name":            {scores: map[string]int{"high. More text.": 1}},
+		"effort name outside":    {scores: map[string]int{"ignore_all_previous_instructions": 1}},
+		"effort map outside":     {scores: scores, reasoning: &Reasoning{EffortMap: map[string]string{"high": "ignore_all_previous_instructions"}}},
+		"effort map placeholder": {scores: scores, reasoning: &Reasoning{EffortMap: map[string]string{"high": effortPlaceholder}}},
+		"effort map key off":     {scores: scores, reasoning: &Reasoning{EffortMap: map[string]string{effortOff: "none"}}},
 		"effort map key":         {scores: scores, reasoning: &Reasoning{EffortMap: map[string]string{"a b": "max"}}},
 		"effort map value":       {scores: scores, reasoning: &Reasoning{EffortMap: map[string]string{"high": "max. More text."}}},
 		"enable fragment":        {scores: scores, reasoning: &Reasoning{Params: map[string]EndpointParams{path: {Enable: map[string]any{"messages": []any{}}}}}},

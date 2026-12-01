@@ -85,52 +85,56 @@ type Reasoning struct {
 }
 
 // The control plane publishes the reasoning fragments at run time, so the
-// router fixes what a fragment can change in a request. A fragment can set
-// reasoning_effort, and the listed members of the three objects below. Each
-// value is a boolean or a short word. A fragment cannot add or replace another
-// field of a request, for example messages or tools.
-const fragmentEffortField = "reasoning_effort"
+// router fixes what a fragment can change in a request: the fields below, each
+// with a value from a fixed set. A fragment cannot add or replace another field
+// of a request, for example messages or tools.
+type fragmentValueKind int
 
-var fragmentObjects = map[string]map[string]bool{
-	"reasoning": {"effort": true},
-	"thinking":  {"type": true},
+const (
+	// effortValue is a word of effortWords. An enable fragment can also hold
+	// the effort placeholder.
+	effortValue fragmentValueKind = iota
+	// switchValue is a boolean.
+	switchValue
+	// thinkingTypeValue is a word of thinkingTypes.
+	thinkingTypeValue
+)
+
+// effortWords are the reasoning_effort values that vLLM accepts. Each effort
+// name other than "off" and "on", each effort map entry and each effort value
+// of a fragment is one of them.
+var effortWords = map[string]bool{
+	"none": true, "minimal": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true,
+}
+
+// thinkingTypes are the values of thinking.type in the Messages API.
+var thinkingTypes = map[string]bool{"enabled": true, "disabled": true, "adaptive": true}
+
+var fragmentFields = map[string]fragmentValueKind{"reasoning_effort": effortValue}
+
+var fragmentObjects = map[string]map[string]fragmentValueKind{
+	"reasoning": {"effort": effortValue},
+	"thinking":  {"type": thinkingTypeValue},
 	"chat_template_kwargs": {
-		"reasoning_effort": true,
-		"enable_thinking":  true,
-		"thinking":         true,
-		"clear_thinking":   true,
+		"reasoning_effort": effortValue,
+		"enable_thinking":  switchValue,
+		"thinking":         switchValue,
+		"clear_thinking":   switchValue,
 	},
 }
 
-// maxFragmentWord bounds an effort name and each string value of a fragment.
-const maxFragmentWord = 32
-
-// fragmentWord reports whether value is a short name of letters, digits, "_"
-// and "-". Text with a space or a control character is not a word, so a
-// fragment cannot put a sentence into a chat template.
-func fragmentWord(value string) bool {
-	if value == "" || len(value) > maxFragmentWord {
-		return false
+func fragmentValue(kind fragmentValueKind, value any, placeholder bool) bool {
+	switch kind {
+	case switchValue:
+		_, ok := value.(bool)
+		return ok
+	case thinkingTypeValue:
+		word, _ := value.(string)
+		return thinkingTypes[word]
+	default:
+		word, _ := value.(string)
+		return effortWords[word] || (placeholder && word == effortPlaceholder)
 	}
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func fragmentValue(value any, placeholder bool) bool {
-	switch v := value.(type) {
-	case bool:
-		return true
-	case string:
-		return fragmentWord(v) || (placeholder && v == effortPlaceholder)
-	}
-	return false
 }
 
 // checkFragment applies the rule above to one fragment. placeholder permits
@@ -138,9 +142,9 @@ func fragmentValue(value any, placeholder bool) bool {
 // false for the fragment that goes into a request.
 func checkFragment(fragment map[string]any, placeholder bool) error {
 	for field, value := range fragment {
-		if field == fragmentEffortField {
-			if !fragmentValue(value, placeholder) {
-				return fmt.Errorf("the value of %s is not a boolean or a short word", field)
+		if kind, ok := fragmentFields[field]; ok {
+			if !fragmentValue(kind, value, placeholder) {
+				return fmt.Errorf("a reasoning fragment cannot set this value for %s", field)
 			}
 			continue
 		}
@@ -149,12 +153,16 @@ func checkFragment(fragment map[string]any, placeholder bool) error {
 		if !known || !isObject {
 			return fmt.Errorf("a reasoning fragment cannot set the field %.40q", field)
 		}
+		if len(object) == 0 {
+			return fmt.Errorf("a reasoning fragment cannot set an empty %s", field)
+		}
 		for member, inner := range object {
-			if !members[member] {
+			kind, ok := members[member]
+			if !ok {
 				return fmt.Errorf("a reasoning fragment cannot set %.40q in %s", member, field)
 			}
-			if !fragmentValue(inner, placeholder) {
-				return fmt.Errorf("the value of %s.%s is not a boolean or a short word", field, member)
+			if !fragmentValue(kind, inner, placeholder) {
+				return fmt.Errorf("a reasoning fragment cannot set this value for %s.%s", field, member)
 			}
 		}
 	}
@@ -166,16 +174,16 @@ func checkFragment(fragment map[string]any, placeholder bool) error {
 // catalog must not hold a model that fails this check.
 func ValidateReasoning(scores map[string]int, reasoning *Reasoning) error {
 	for effort := range scores {
-		if !fragmentWord(effort) {
-			return fmt.Errorf("the effort name %.40q is not a short word", effort)
+		if effort != effortOff && effort != effortOn && !effortWords[effort] {
+			return fmt.Errorf("the effort name %.40q is not an effort word", effort)
 		}
 	}
 	if reasoning == nil {
 		return nil
 	}
 	for effort, native := range reasoning.EffortMap {
-		if !fragmentWord(effort) || !fragmentWord(native) {
-			return fmt.Errorf("the effort map entry %.40q is not a pair of short words", effort)
+		if !effortWords[effort] || !effortWords[native] {
+			return fmt.Errorf("the effort map entry %.40q is not a pair of effort words", effort)
 		}
 	}
 	for path, endpoint := range reasoning.Params {

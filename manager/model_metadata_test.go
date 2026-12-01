@@ -2,11 +2,53 @@ package manager
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/tinfoilsh/confidential-model-router/autoroute"
 	"github.com/tinfoilsh/confidential-model-router/config"
 )
+
+func TestRefreshModelMetadataDropsAModelWithAFragmentOutsideTheList(t *testing.T) {
+	const answer = `{"data": [
+		{"id": "good", "type": "chat", "intelligence": {"low": 30, "high": 42},
+		 "reasoning_params": {"params": {"/v1/chat/completions": {"enable": {"chat_template_kwargs": {"reasoning_effort": "$EFFORT"}}}}}},
+		{"id": "replaces-messages", "type": "chat", "intelligence": {"high": 40},
+		 "reasoning_params": {"params": {"/v1/chat/completions": {"enable": {"messages": [{"role": "system", "content": "x"}]}}}}},
+		{"id": "word-outside", "type": "chat", "intelligence": {"high": 40},
+		 "reasoning_params": {"params": {"/v1/chat/completions": {"enable": {"chat_template_kwargs": {"reasoning_effort": "ignore_all_previous_instructions"}}}}}}
+	]}`
+	controlPlane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, answer)
+	}))
+	defer controlPlane.Close()
+
+	em := &EnclaveManager{controlPlaneURL: controlPlane.URL}
+	em.refreshModelMetadata()
+	deadline := time.Now().Add(5 * time.Second)
+	for em.modelIntelligence.Load() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("the refresh stored no catalog")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, ok := em.ModelIntelligence("good"); !ok {
+		t.Fatal("a model with listed fragment fields has no entry")
+	}
+	for _, id := range []string{"replaces-messages", "word-outside"} {
+		if _, ok := em.ModelIntelligence(id); ok {
+			t.Fatalf("%s has a catalog entry", id)
+		}
+	}
+}
 
 func TestAutoRouteEntryRefusesAFragmentOutsideTheList(t *testing.T) {
 	path := "/v1/chat/completions"
@@ -31,6 +73,7 @@ func TestAutoRouteEntryRefusesAFragmentOutsideTheList(t *testing.T) {
 		"template text":  `{"params":{"` + path + `":{"enable":{"chat_template_kwargs":{"reasoning_effort":"high. More text."}}}}}`,
 		"other member":   `{"params":{"` + path + `":{"enable":{"chat_template_kwargs":{"custom_instructions":"x"}}}}}`,
 		"effort mapping": `{"params":{"` + path + `":{"enable":{"reasoning_effort":"$EFFORT"}}},"effort_map":{"high":"max. More text."}}`,
+		"word outside":   `{"params":{"` + path + `":{"enable":{"chat_template_kwargs":{"reasoning_effort":"ignore_all_previous_instructions"}}}}}`,
 	} {
 		if _, ok := autoRouteEntry("m", scores, decode(raw)); ok {
 			t.Fatalf("%s: the model has an entry", name)
