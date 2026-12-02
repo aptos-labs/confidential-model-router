@@ -101,6 +101,38 @@ token at redirect destinations. Backend metrics polling continues to use its
 separate `--metrics-api-key` / `METRICS_API_KEY` monitoring credential; it never
 uses `backend_auth_env`. This option does not alter attestation or TLS pinning.
 
+## Structured output per model
+
+A model can refuse the requests that ask for structured output:
+
+```yaml
+models:
+  example-model:
+    repo: owner/model
+    refuse_structured_output: true
+```
+
+The router then answers 400 (`invalid_request_error`) to a request for that model that sets one of
+these fields. The error's `param` names the field.
+
+- `response_format` with a type other than `text`
+- `structured_outputs`
+- `tool_choice` set to `required` or to a named function
+
+The check runs before admission, so a refused request costs no quota.
+`router_structured_output_refusals_total{model,param}` counts the refused requests. A request for
+`model: "auto"` that sets one of these fields skips the models that refuse it.
+
+For these models the router also removes `strict` from the `function` of each tool. The tool call
+still works, but the argument schema is not enforced. `router_tool_strict_stripped_total{model}`
+counts the requests that had a `strict` other than `false` or `null`.
+
+In `aptos.9`, the public API serves GLM inference only on `/v1/chat/completions` and `/v1/completions`.
+Requests to `/v1/chat/completions/input_tokens` and `/v1/responses/input_tokens` both return HTTP 404
+at the public endpoint.
+
+The setting is read from the image's config only. A runtime config cannot change it.
+
 ## Reporting Vulnerabilities
 
 Please report security vulnerabilities by either:

@@ -65,6 +65,12 @@ type Model struct {
 	// guest. They are read from the image's config only, and ParseModelPins
 	// validates them there. In a runtime config they are ignored.
 	Measurements map[string]ReleaseMeasurement `yaml:"measurements,omitempty"`
+
+	// RefuseStructuredOutput makes the router refuse each request for this
+	// model that asks for structured output, and remove "strict" from its
+	// tools. It is read from the image's config only, so a runtime config
+	// cannot turn it off.
+	RefuseStructuredOutput bool `yaml:"refuse_structured_output,omitempty"`
 }
 
 // OverloadConfig describes optional overload thresholds for a model.

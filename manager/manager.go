@@ -60,6 +60,9 @@ type Model struct {
 	// pinnedHosts is the image's backend host list. Runtime config may remove
 	// a listed host and restore it. It cannot add a host.
 	pinnedHosts map[string]bool
+	// refuseStructuredOutput is read from the image's config only. A runtime
+	// config cannot change it.
+	refuseStructuredOutput bool
 	// Reservations is excluded from JSON: Status() feeds the public
 	// /.well-known/tinfoil-proxy endpoint, and org and user ids must not be
 	// exposed there.
@@ -235,6 +238,19 @@ func (em *EnclaveManager) GetModel(modelName string) (*Model, bool) {
 		return nil, false
 	}
 	return model.(*Model), true
+}
+
+// RefusesStructuredOutput reports whether the router refuses requests for
+// this model that ask for structured output.
+func (m *Model) RefusesStructuredOutput() bool {
+	return m.refuseStructuredOutput
+}
+
+// RefusesStructuredOutput reports whether the named model refuses
+// structured-output requests. An unknown model does not.
+func (em *EnclaveManager) RefusesStructuredOutput(modelName string) bool {
+	model, found := em.GetModel(modelName)
+	return found && model.RefusesStructuredOutput()
 }
 
 // CacheRouteShadow returns the cache-aware routing shadow tracker.
@@ -740,6 +756,8 @@ func (em *EnclaveManager) addModel(modelName string, modelConfig config.Model) {
 		CacheRoute:        modelConfig.CacheRoute,
 		pinnedReleases:    append([]string(nil), modelConfig.Releases...),
 		pinnedHosts:       make(map[string]bool, len(modelConfig.Hostnames)),
+
+		refuseStructuredOutput: modelConfig.RefuseStructuredOutput,
 	}
 	for _, host := range modelConfig.Hostnames {
 		model.pinnedHosts[host] = true

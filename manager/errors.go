@@ -60,6 +60,11 @@ const (
 	ErrMsgAutoNoScores     = "Model 'auto' is not available: no models publish intelligence scores."
 	ErrMsgAutoUnavailable  = "Model 'auto' is not available for this request."
 
+	ErrMsgStructuredOutputUnsupported = "The model '%s' does not support structured output. Remove '%s' from the request or use another model."
+	ErrMsgAutoNoStructuredOutput      = "Model 'auto' has no model available for '%s'."
+	ErrMsgModelRouteUnsupported       = "The model '%s' is not available on this route."
+	ErrMsgAutoNoRoute                 = "Model 'auto' has no model available on this route."
+
 	ErrMsgTokenRateLimited = "Rate limit reached for tokens. Retry after %d seconds."
 
 	ErrMsgInvalidMaxTokensHeader       = "Invalid " + MaxOutputTokensRequestHeader + " header: must be a single positive integer."

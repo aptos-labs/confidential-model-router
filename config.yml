@@ -36,6 +36,11 @@ models:
           - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
             rtmr0: 75269d07eba2075bbe1bc10448a68e45ff2475b71c78297d4c0f9fc83df241babab9928c6ceb5d198dc7cb754dc48014
     backend_auth_env: GLM_BACKEND_API_KEY
+    # The router refuses structured-output requests for this model (README:
+    # Structured output per model). The rule matches the engine of the pinned
+    # releases. Check it again when a release changes the engine version, the
+    # tool-call flags or the served routes.
+    refuse_structured_output: true
     enclaves:
       - host1.inference.aptoslabs.com
       - host0.inference.aptoslabs.com
