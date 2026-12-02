@@ -23,6 +23,7 @@ Aptos Labs modifications, carried onto current upstream:
 | 2026-09-11 | Test preservation of multimodal SSE metadata and final audio chunks | `tokencount/omni_stream_test.go` |
 | 2026-09-12 | Enforce rate and priority admission for video requests | `main.go`, `video_sync_handler_test.go` |
 | 2026-10-05 | AGPL-3.0 source offer (headers, `/source`, `/`, `/health` fields); license file and label in the image | `main.go`, `source_offer.go`, `source_offer_test.go`, `source_offer_router_test.go`, `Dockerfile`, `README.md` |
+| 2026-11-30 | Signed receipts for each reply (`Aptos-Receipt-Id`, `/v1/receipts`, `/v1/receipts/key`) and the `receipt-verify` command | `receipts/`, `cmd/receipt-verify/`, `receipts_wiring.go`, `receipts_harness_test.go`, `main.go`, `manager/receipts.go`, `manager/receipts_test.go`, `manager/localharness_receipts.go`, `manager/proxy.go`, `manager/http_client.go`, `manager/verification.go`, `manager/verification_legacy.go`, `manager/manager.go`, `billing/events.go`, `billing/meters_test.go`, `toolruntime/runtime.go`, `tinfoil-config.yml`, `go.mod`, `docs/receipts.md`, `README.md` |
 
 The full history is in this repository's git log.
 
@@ -44,6 +45,18 @@ Invalid forms return an OpenAI-style 400 error, unsupported media types 415, non
 Video admission uses the same control-plane route context as other inference requests. A rejected quota decision returns 429. A demotion also returns 429, because the multipart body has no trusted priority field to rewrite. Configured priority skips that demotion and overload shedding, and it is not copied into the form. Client `priority` parts, including files, return 400. Admitted bodies, Content-Type, and Authorization are forwarded unchanged.
 
 Video parser regressions run with `go test . -run 'TestVideo'`. Focused integration coverage runs with `go test -tags routertest . -run 'TestVideoRouter'`.
+
+## Signed receipts
+
+The router signs a receipt for each `POST` to a `/v1/` path. A receipt holds the
+SHA-256 of the request and reply bytes, the model, the verified backend release
+digests, the SHA-256 of the bytes forwarded in each backend call, the billed
+token counts and the times. It never holds prompt or reply text. Every reply carries
+the receipt ID in the `Aptos-Receipt-Id` header. `POST /v1/receipts` with the
+same bearer token returns the receipt, and `/v1/receipts/key` returns the signing
+key. A stream can carry its receipt as a final SSE comment frame: send
+`Aptos-Receipt: inline`. Check a receipt with `go run ./cmd/receipt-verify`.
+Design, delivery rules and limits: [docs/receipts.md](docs/receipts.md).
 
 Client-facing behavior is documented at [docs.tinfoil.sh](https://docs.tinfoil.sh):
 

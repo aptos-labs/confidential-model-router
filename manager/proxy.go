@@ -21,6 +21,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"github.com/tinfoilsh/confidential-model-router/billing"
+	"github.com/tinfoilsh/confidential-model-router/receipts"
 	"github.com/tinfoilsh/confidential-model-router/tokencount"
 	tinfoilClient "github.com/tinfoilsh/tinfoil-go/enclave"
 )
@@ -244,6 +245,8 @@ func newProxy(host, publicKeyFP, modelName string, billingCollector *billing.Col
 		defaultDirector(req)
 		req.Host = host
 		*req = *req.WithContext(context.WithValue(req.Context(), proxyBreakerKey{}, &proxyBreaker{current: cb}))
+		// The body is final here: the receipt hashes what the backend gets.
+		receipts.TrackForward(req)
 	}
 	proxy.Transport = transport
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -288,6 +291,9 @@ func newProxy(host, publicKeyFP, modelName string, billingCollector *billing.Col
 
 	// Add token extraction and billing via ModifyResponse
 	proxy.ModifyResponse = func(resp *http.Response) error {
+		// The receipt lists every verified backend that answered, also a
+		// replica whose 502 is retried on another one below.
+		receipts.RecordBackend(resp.Request.Context(), receiptBackend(modelName, publicKeyFP, attestation, resp.Header))
 		serving := servingBreaker(resp.Request.Context(), cb)
 		if resp.StatusCode >= 500 {
 			recordFailure(serving, httpFailureReason(resp.StatusCode))
@@ -325,7 +331,7 @@ func newProxy(host, publicKeyFP, modelName string, billingCollector *billing.Col
 			if billingCollector == nil || apiKey == "" {
 				return
 			}
-			billingCollector.AddEvent(billing.Event{
+			addBillingEvent(req.Context(), billingCollector, billing.Event{
 				Timestamp:        time.Now(),
 				UserID:           userID,
 				APIKey:           apiKey,
@@ -434,7 +440,7 @@ func newProxy(host, publicKeyFP, modelName string, billingCollector *billing.Col
 						Streaming:          streaming,
 						CustomerRequests:   billing.CustomerRequests(req.Context()),
 					}
-					billingCollector.AddEvent(event)
+					addBillingEvent(req.Context(), billingCollector, event)
 				}
 			}
 		}
@@ -480,6 +486,12 @@ func newProxy(host, publicKeyFP, modelName string, billingCollector *billing.Col
 			resp.Header.Set("Content-Length", strconv.Itoa(len(bodyBytes)))
 			resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 			return nil
+		}
+
+		// The stream reader bills what a client got even after the client
+		// left, and closes the backend body last. The receipt waits for that.
+		if streaming {
+			resp.Body = receipts.HoldBilling(req.Context(), resp.Body)
 		}
 
 		// For streaming responses, use the standard token extraction with handler

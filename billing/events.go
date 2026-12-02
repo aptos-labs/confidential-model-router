@@ -61,6 +61,26 @@ func NewCollector(controlPlaneURL, reporterID, reporterSecret string) *Collector
 	return c
 }
 
+// Meters returns the token meters that AddEvent reports for e. The input
+// meter falls back to the total when e has neither prompt nor completion
+// tokens. The cached meter is at most the input meter, and 0 when AddEvent
+// reports no cached meter. Signed receipts repeat these values.
+func (e Event) Meters() (input, cachedInput, output int64) {
+	input = int64(e.PromptTokens)
+	output = int64(e.CompletionTokens)
+	if input == 0 && output == 0 && e.TotalTokens > 0 {
+		input = int64(e.TotalTokens)
+	}
+	cachedInput = int64(e.CachedPromptTokens)
+	if cachedInput > input {
+		cachedInput = input
+	}
+	if cachedInput < 0 {
+		cachedInput = 0
+	}
+	return input, cachedInput, output
+}
+
 // AddEvent forwards a billing event to the usage reporter and writes a log
 // line, without the API key, for local observability.
 func (c *Collector) AddEvent(event Event) {
@@ -71,17 +91,7 @@ func (c *Collector) AddEvent(event Event) {
 	}
 
 	if c.reporter != nil {
-		inputTokens := int64(event.PromptTokens)
-		outputTokens := int64(event.CompletionTokens)
-		if inputTokens == 0 && outputTokens == 0 && event.TotalTokens > 0 {
-			inputTokens = int64(event.TotalTokens)
-		}
-
-		cachedInputTokens := int64(event.CachedPromptTokens)
-		if cachedInputTokens > inputTokens {
-			cachedInputTokens = inputTokens
-		}
-
+		inputTokens, cachedInputTokens, outputTokens := event.Meters()
 		meters := []usagereporting.Meter{
 			{Name: usagereporting.MeterInputTokens, Quantity: inputTokens},
 			{Name: usagereporting.MeterOutputTokens, Quantity: outputTokens},

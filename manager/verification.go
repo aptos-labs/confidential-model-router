@@ -21,6 +21,10 @@ type verifiedAttestation struct {
 	expiresAt  time.Time
 	verifiedAt time.Time
 	codeTag    string
+	// codeDigest is the pinned release digest that matched; repo is the
+	// release repository. Receipts name both.
+	codeDigest string
+	repo       string
 }
 
 // Each state belongs to one verified key pair. Renewals can update existing
@@ -30,8 +34,12 @@ type attestationState struct {
 }
 
 func newAttestationState(expiresAt, verifiedAt time.Time, codeTag string) *attestationState {
+	return newReleaseAttestationState(expiresAt, verifiedAt, "", codeTag, "")
+}
+
+func newReleaseAttestationState(expiresAt, verifiedAt time.Time, repo, codeTag, codeDigest string) *attestationState {
 	s := &attestationState{}
-	s.current.Store(&verifiedAttestation{expiresAt: expiresAt, verifiedAt: verifiedAt, codeTag: codeTag})
+	s.current.Store(&verifiedAttestation{expiresAt: expiresAt, verifiedAt: verifiedAt, codeTag: codeTag, codeDigest: codeDigest, repo: repo})
 	return s
 }
 

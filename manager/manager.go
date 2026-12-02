@@ -242,10 +242,10 @@ func (em *EnclaveManager) CacheRouteShadow() *cacheroute.Shadow {
 	return em.cacheRouteShadow
 }
 
-func (em *EnclaveManager) AddBillingEvent(event billing.Event) {
-	if em.billingCollector != nil {
-		em.billingCollector.AddEvent(event)
-	}
+// AddBillingEvent reports event and lists it on the receipt of the request
+// of ctx.
+func (em *EnclaveManager) AddBillingEvent(ctx context.Context, event billing.Event) {
+	addBillingEvent(ctx, em.billingCollector, event)
 }
 
 // ReportUnknownModel tells the controlplane that an authenticated request
@@ -356,7 +356,11 @@ func (em *EnclaveManager) refreshEnclave(modelName, host string) (err error) {
 	model.Tag = verification.CodeTag
 	model.SourceMeasurement = verification.CodeMeasurement
 
-	state := newAttestationState(verification.FreshnessExpiresAt, verifiedAt, verification.CodeTag)
+	repo := verification.ConfigRepo
+	if repo == "" {
+		repo = model.Repo
+	}
+	state := newReleaseAttestationState(verification.FreshnessExpiresAt, verifiedAt, repo, verification.CodeTag, verification.CodeDigest)
 	if current, ok := model.Enclaves[host]; ok && current.tlsKeyFP == tlsKey && current.hpkeKey == hpkeKey && current.predicate == verification.EnclaveMeasurement.Type && current.attestation != nil {
 		current.attestation.current.Store(state.load())
 		return nil

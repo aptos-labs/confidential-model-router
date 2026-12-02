@@ -13,6 +13,7 @@ require (
 	github.com/prometheus/common v0.67.5
 	github.com/sirupsen/logrus v1.9.4
 	github.com/spf13/cobra v1.10.2
+	github.com/tinfoilsh/encrypted-http-body-protocol v0.4.1
 	github.com/tinfoilsh/tinfoil-go v0.17.0-rc.4
 	github.com/tinfoilsh/usage-reporting-go v0.1.4
 	github.com/tinfoilsh/verifier v0.10.11
