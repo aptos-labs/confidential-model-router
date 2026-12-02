@@ -1,5 +1,6 @@
 // Modified by Aptos Labs: synchronous video multipart routing and video request admission
-// (2026-09-11 to 2026-09-12), and the AGPL-3.0 section 13 source offer (2026-10-05).
+// (2026-09-11 to 2026-09-12), the AGPL-3.0 section 13 source offer (2026-10-05), and a
+// memory budget for request bodies (2026-12-01).
 // See "Aptos Labs modifications" in README.md. Licensed under the GNU AGPL v3.
 
 package main
@@ -132,6 +133,10 @@ func limitRequestBody(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func writeRequestBodyError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errBodyBudgetExhausted) {
+		writeError(w, bodyBudgetError())
+		return
+	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		writeError(w, &manager.ErrBodyTooLarge)
@@ -143,7 +148,7 @@ func writeRequestBodyError(w http.ResponseWriter, err error) {
 
 func writeVideoSyncError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	if errors.As(err, &tooLarge) || errors.Is(err, errBodyBudgetExhausted) {
 		writeRequestBodyError(w, err)
 		return
 	}
@@ -168,6 +173,8 @@ func invalidJSONError(err error) *manager.APIError {
 	var typeErr *json.UnmarshalTypeError
 	var tooLarge *http.MaxBytesError
 	switch {
+	case errors.Is(err, errBodyBudgetExhausted):
+		return bodyBudgetError()
 	case errors.As(err, &tooLarge):
 		return &manager.ErrBodyTooLarge
 	case errors.As(err, &syntaxErr), errors.As(err, &typeErr),
@@ -619,6 +626,10 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 		if !limitRequestBody(w, r) {
 			return
 		}
+		// Charge the shared request body budget for the bytes this request
+		// reads, decodes and re-encodes.
+		r, bodyBudget := reserveRequestBody(r)
+		defer bodyBudget.release()
 
 		var modelName string
 		var err error
@@ -632,6 +643,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				writeVideoSyncError(w, err)
 				return
 			}
+			bodyBudget.shrink(int64(len(body)))
 			// Restore the original bytes. Content-Length and Content-Type stay as sent.
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
@@ -744,6 +756,8 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 
 		// WebSocket upgrade on /v1/realtime: extract model from ?model= query parameter, skip body parsing
 		if isWebSocketUpgrade(r) && r.URL.Path == "/v1/realtime" {
+			// The session is proxied without buffering.
+			bodyBudget.release()
 			modelName = r.URL.Query().Get("model")
 			if modelName == "" && r.URL.Query().Get("intent") == "transcription" {
 				// OpenAI Realtime transcription clients connect with
@@ -861,6 +875,10 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					writeRequestBodyError(w, err)
 					return
 				}
+				if _, apiErr := bodyBudget.chargeJSON(bodyBytes); apiErr != nil {
+					writeError(w, apiErr)
+					return
+				}
 				speechBody, err = decodeJSONBody(bodyBytes)
 				if err != nil {
 					writeError(w, invalidJSONError(err))
@@ -877,19 +895,22 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				modelName, bodyBytes, err = extractModelFromMultipart(r)
 				if err != nil {
 					var tooLarge *http.MaxBytesError
-					if errors.As(err, &tooLarge) {
+					if errors.As(err, &tooLarge) || errors.Is(err, errBodyBudgetExhausted) {
 						writeRequestBodyError(w, err)
 						return
 					}
 					writeError(w, invalidJSONError(err))
 					return
 				}
+				bodyBudget.shrink(int64(len(bodyBytes)))
 				if modelName == "" {
 					modelName = "voxtral-small-24b"
 				}
 				r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 				r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(bodyBytes)), nil }
 			} else if r.URL.Path == "/v1/convert/file" {
+				// The file is proxied without buffering.
+				bodyBudget.release()
 				modelName = "doc-upload"
 			} else if r.URL.Path == "/v1/videos/sync" {
 				// The form was validated above, before any manager call, so a
@@ -901,6 +922,11 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 
 				if err != nil {
 					writeRequestBodyError(w, err)
+					return
+				}
+				bodyScan, apiErr := bodyBudget.chargeJSON(bodyBytes)
+				if apiErr != nil {
+					writeError(w, apiErr)
 					return
 				}
 				body, err := decodeJSONBody(bodyBytes)
@@ -1042,6 +1068,14 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					writeError(w, &manager.ErrServer)
 					return
 				}
+				// From here the plain proxy path holds only the re-encoded
+				// bytes. The tool loop also keeps the decoded body and
+				// re-encodes it for each model call.
+				if len(activeProfiles) > 0 {
+					bodyBudget.shrink(2*int64(len(bodyBytes)) + bodyScan.decodedCost())
+				} else {
+					bodyBudget.shrink(int64(len(bodyBytes)))
+				}
 				r.Header.Set("Content-Length", fmt.Sprintf("%d", len(bodyBytes)))
 				r.ContentLength = int64(len(bodyBytes))
 
@@ -1152,6 +1186,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					writeError(w, &manager.ErrServer)
 					return
 				}
+				bodyBudget.shrink(r.ContentLength)
 			}
 		}
 

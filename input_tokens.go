@@ -83,6 +83,11 @@ func handleInputTokens(
 	}
 	defer r.Body.Close()
 
+	if _, apiErr := requestBodyReservation(r).chargeJSON(bodyBytes); apiErr != nil {
+		writeError(w, apiErr)
+		return
+	}
+
 	var body map[string]any
 	if err := json.Unmarshal(bodyBytes, &body); err != nil {
 		writeError(w, invalidJSONError(err))

@@ -23,6 +23,7 @@ Aptos Labs modifications, carried onto current upstream:
 | 2026-09-11 | Test preservation of multimodal SSE metadata and final audio chunks | `tokencount/omni_stream_test.go` |
 | 2026-09-12 | Enforce rate and priority admission for video requests | `main.go`, `video_sync_handler_test.go` |
 | 2026-10-05 | AGPL-3.0 source offer (headers, `/source`, `/`, `/health` fields); license file and label in the image | `main.go`, `source_offer.go`, `source_offer_test.go`, `source_offer_router_test.go`, `Dockerfile`, `README.md` |
+| 2026-12-01 | Bound the memory of request bodies in flight: a shared body budget and a cap on JSON values | `main.go`, `input_tokens.go`, `request_budget.go`, `request_budget_test.go`, `request_budget_harness_test.go`, `request_budget_router_test.go`, `manager/prometheus.go`, `README.md` |
 
 The full history is in this repository's git log.
 
@@ -132,6 +133,24 @@ Requests to `/v1/chat/completions/input_tokens` and `/v1/responses/input_tokens`
 at the public endpoint.
 
 The setting is read from the image's config only. A runtime config cannot change it.
+
+## Request body limits
+
+A request body can be at most 64 MiB. Larger bodies get 413.
+
+The bodies that the router reads into memory share a budget of 4 GiB. A request charges the
+budget as its body arrives, and again before the router decodes a JSON body. The charge grows
+with the body size, the number of JSON values and objects, and the characters that re-encoding
+escapes. When the budget cannot cover a request, the router answers 503 (`server_is_overloaded`)
+with `Retry-After: 1`, and the request reaches no model. A request with a known `Content-Length`
+that cannot fit is refused before its body is read. The router does not charge
+`/v1/convert/file` and realtime sessions, because it streams them without buffering.
+
+A JSON body can have at most 1,000,000 values, including values inside nested arrays and
+objects. A body with more gets 413 (`request_too_large`) before it is decoded.
+
+`router_request_body_rejections_total{reason}` counts these refusals: `budget` for 503 and
+`json_values` for 413.
 
 ## Reporting Vulnerabilities
 
