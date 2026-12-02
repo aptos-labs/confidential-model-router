@@ -250,8 +250,8 @@ func (b *budgetedBody) Read(p []byte) (int, error) {
 
 // jsonScan describes a JSON text for the body budget.
 type jsonScan struct {
-	// values counts the commas and colons outside strings, plus one. That
-	// is every value and key except the first item of each array and object.
+	// values counts every JSON value, with a conservative extra count for
+	// each object-member comma. It includes nested array values.
 	values int64
 	// objects counts the objects.
 	objects int64
@@ -266,9 +266,10 @@ func (s jsonScan) decodedCost() int64 {
 	return bodyDecodeCostPerValue*s.values + bodyDecodeCostPerObject*s.objects
 }
 
-// scanJSONBody scans a JSON text in one pass, without allocating. ok is
-// false when the value count exceeds maxValues; the scan stops there. The
-// scan does not validate the JSON.
+// scanJSONBody scans a JSON text in one pass, without allocating. For valid
+// JSON, the root, each colon, each comma and the first item of each nonempty
+// array cover every value. Object-member commas add a conservative count.
+// ok is false when the count exceeds maxValues. The scan does not validate JSON.
 func scanJSONBody(data []byte, maxValues int64) (scan jsonScan, ok bool) {
 	scan.values = 1
 	inString, escaped := false, false
@@ -301,6 +302,24 @@ func scanJSONBody(data []byte, maxValues int64) (scan jsonScan, ok bool) {
 			inString = true
 		case '{':
 			scan.objects++
+		case '[':
+			// A nonempty array's first item has no preceding separator.
+			// Count it before decoding so nested arrays are charged too.
+			j := i + 1
+			for j < len(data) {
+				switch data[j] {
+				case ' ', '\t', '\n', '\r':
+					j++
+					continue
+				}
+				break
+			}
+			if j < len(data) && data[j] != ']' {
+				scan.values++
+				if scan.values > maxValues {
+					return scan, false
+				}
+			}
 		case ',', ':':
 			scan.values++
 			if scan.values > maxValues {

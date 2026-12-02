@@ -146,8 +146,8 @@ with `Retry-After: 1`, and the request reaches no model. A request with a known 
 that cannot fit is refused before its body is read. The router does not charge
 `/v1/convert/file` and realtime sessions, because it streams them without buffering.
 
-A JSON body can have at most 1,000,000 values, counted as the commas and colons outside strings,
-plus one. A body with more gets 413 (`request_too_large`) before it is decoded.
+A JSON body can have at most 1,000,000 values, including values inside nested arrays and
+objects. A body with more gets 413 (`request_too_large`) before it is decoded.
 
 `router_request_body_rejections_total{reason}` counts these refusals: `budget` for 503 and
 `json_values` for 413.

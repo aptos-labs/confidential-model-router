@@ -70,16 +70,21 @@ func TestScanJSONBodyCountsValues(t *testing.T) {
 		{"empty input", ``, 1},
 		{"empty object", `{}`, 1},
 		{"one member", `{"a":1}`, 2},
-		{"members and array", `{"a":1,"b":[1,2,3]}`, 6},
-		{"numbers", `[1.5e3,-2,0,true,null]`, 5},
+		{"members and array", `{"a":1,"b":[1,2,3]}`, 7},
+		{"numbers", `[1.5e3,-2,0,true,null]`, 6},
 		{"separators inside a string", `{"s":"a,b:c,,::"}`, 2},
 		{"escaped quote inside a string", `{"s":"x\",\":1,"}`, 2},
 		{"escaped backslash ends before the quote", `{"s":"x\\","t":1}`, 4},
 		{"escaped backslash then escaped quote", `{"s":"\\\",:","t":2}`, 4},
 		{"unicode escape of a comma", `{"s":"\u002c\u003a"}`, 2},
 		{"key with separators", `{"a,b:c":1}`, 2},
-		{"nested", `[[0],[0],{"a":{"b":[]}}]`, 5},
-		{"whitespace", "{ \"a\" : [ 1 , 2 ] }", 3},
+		{"nested", `[[0],[0],{"a":{"b":[]}}]`, 8},
+		{"whitespace", "{ \"a\" : [ 1 , 2 ] }", 4},
+		{"empty array", `[]`, 1},
+		{"array with empty array", `[[]]`, 2},
+		{"array with nested value", `[[0]]`, 3},
+		{"array with whitespace", "[ \n\t [0] ]", 3},
+		{"brackets inside string", `{"a":"[[]]"}`, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,11 +98,14 @@ func TestScanJSONBodyCountsValues(t *testing.T) {
 
 func TestScanJSONBodyStopsAtTheLimit(t *testing.T) {
 	body := []byte(`[0,0,0,0]`)
-	if scan, ok := scanJSONBody(body, 4); !ok || scan.values != 4 {
+	if scan, ok := scanJSONBody(body, 5); !ok || scan.values != 5 {
 		t.Fatalf("at the limit: %d, %v", scan.values, ok)
 	}
-	if scan, ok := scanJSONBody(body, 3); ok || scan.values != 4 {
-		t.Fatalf("over the limit: %d, %v; want 4, false", scan.values, ok)
+	if scan, ok := scanJSONBody(body, 4); ok || scan.values != 5 {
+		t.Fatalf("over the limit: %d, %v; want 5, false", scan.values, ok)
+	}
+	if scan, ok := scanJSONBody([]byte(`[[0]]`), 2); ok || scan.values != 3 {
+		t.Fatalf("nested values over the limit: %d, %v; want 3, false", scan.values, ok)
 	}
 }
 
@@ -252,7 +260,7 @@ func TestBodyReservationChargeJSON(t *testing.T) {
 	budget := withRequestBodyBudget(t, 1<<20)
 	body := []byte(`{"a":"<x>","b":[1,2]}`)
 	scan, _ := scanJSONBody(body, maxJSONValues)
-	if scan != (jsonScan{values: 5, objects: 1, growth: 10}) {
+	if scan != (jsonScan{values: 6, objects: 1, growth: 10}) {
 		t.Fatalf("scan = %+v", scan)
 	}
 	want := bodyDecodeCostPerByte*int64(len(body)) + bodyDecodeCostPerValue*scan.values +
