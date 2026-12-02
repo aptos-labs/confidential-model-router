@@ -307,6 +307,73 @@ func admissionRequest(path, body, key string) *http.Request {
 	return r
 }
 
+// The handler must scope media ids on each path that reaches a model backend,
+// before applyCacheSalt removes the user cache secret.
+func TestAdmissionHandlerScopesMediaIDs(t *testing.T) {
+	forwarded := make(chan []byte, 1)
+	_, handler := newAdmissionHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"rate_limit":{"decision":"allowed","retry_after_seconds":0}}`)
+	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		forwarded <- data
+		io.WriteString(w, `{}`)
+	}), "", false)
+
+	const content = `{"role":"user","content":[{"type":"image_url","image_url":null,"uuid":"img-1"}]}`
+	const reasoning = `{"role":"user","content":"x","reasoning":{"type":"prompt_embeds","image_url":null,"uuid":"img-1"}}`
+	// send returns the one media id that the backend received.
+	send := func(path, key, fields string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, admissionRequest(path, "{"+fields+"}", key))
+		handler.client.refreshes.Wait()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
+		}
+		sent := string(<-forwarded)
+		if strings.Contains(sent, "img-1") {
+			t.Fatalf("the backend got the client's media id: %s", sent)
+		}
+		_, after, found := strings.Cut(sent, `"uuid":"`)
+		if !found || len(after) < 44 || after[43] != '"' {
+			t.Fatalf("the backend got no scoped media id: %s", sent)
+		}
+		return after[:43]
+	}
+	chat := func(key, extra, message string) string {
+		return send("/v1/chat/completions", key, `"model":"gpt-oss-120b",`+extra+`"messages":[`+message+`]`)
+	}
+
+	first := chat("tk_test", "", content)
+	if again := chat("tk_test", "", content); again != first {
+		t.Fatalf("the same caller got ids %q and %q", first, again)
+	}
+	if other := chat("tk_other", "", content); other == first {
+		t.Fatal("two callers share a media id")
+	}
+	user := chat("tk_test", `"user_cache_secret":"user-1",`, content)
+	if user == first {
+		t.Fatal("the user cache secret did not change the media id")
+	}
+	// One id for one caller, whatever field, depth or path carries it.
+	const textList = `{"role":"assistant","content":[{"type":"input_image","text":[{"type":"image_url","image_url":null,"uuid":"img-1"}]}]}`
+	for name, got := range map[string]string{
+		"reasoning":       chat("tk_test", "", reasoning),
+		"batch":           send("/v1/chat/completions", "tk_test", `"model":"gpt-oss-120b","messages":[[`+content+`]]`),
+		"responses input": send("/v1/responses", "tk_test", `"model":"gpt-oss-120b","input":[`+reasoning+`]`),
+		"responses text":  send("/v1/responses", "tk_test", `"model":"gpt-oss-120b","input":[`+textList+`]`),
+		"speech":          send("/v1/audio/speech", "tk_test", `"input":"hi","messages":[`+content+`]`),
+	} {
+		if got != first {
+			t.Errorf("%s: media id %q, want %q", name, got, first)
+		}
+	}
+	// The speech path must also scope before it removes the secret.
+	if got := send("/v1/audio/speech", "tk_test", `"input":"hi","user_cache_secret":"user-1","messages":[`+content+`]`); got != user {
+		t.Errorf("speech with a user cache secret: media id %q, want %q", got, user)
+	}
+}
+
 func TestAdmissionHandlerEntryPoints(t *testing.T) {
 	const precisionSeed = "9007199254740993" // 2^53+1 cannot be represented by float64.
 	var multipartBody bytes.Buffer

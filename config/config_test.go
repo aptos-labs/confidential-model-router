@@ -304,3 +304,115 @@ func TestReleasePins(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseMeasurements(t *testing.T) {
+	const digest = "47b4d1472a067966473ecdc0b79d3d92ffb2b9f19b81e92f37171cb961372252"
+	mrtd, rtmr0 := strings.Repeat("c3", 48), strings.Repeat("d4", 48)
+	rtmr1, rtmr2 := strings.Repeat("a1", 48), strings.Repeat("b2", 48)
+	model := func(measurements string) string {
+		return "models:\n  glm:\n    repo: aptos-labs/example\n    releases: [v0.0.18@" + digest + ", v0.0.19@" + digest + "]\n" + measurements
+	}
+	platform := func(first, second string) string {
+		return "{mrtd: " + first + ", rtmr0: " + second + "}"
+	}
+	// entry builds one measurement entry. platforms is a YAML flow list.
+	entry := func(release, first, second, platforms string) string {
+		return "      " + release + ": {rtmr1: " + first + ", rtmr2: " + second + ", platforms: " + platforms + "}\n"
+	}
+	one := "[" + platform(mrtd, rtmr0) + "]"
+	two := "[" + platform(mrtd, rtmr0) + ", " + platform(mrtd, rtmr1) + "]"
+	both := "    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2, one) + entry("v0.0.19@"+digest, rtmr2, rtmr1, two)
+
+	cfg, err := FromBytes([]byte(model(both)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := ParseModelPins(cfg.Models["glm"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ReleasePin{
+		{Tag: "v0.0.18", Digest: digest, RTMR1: rtmr1, RTMR2: rtmr2, Platforms: []PlatformMeasurement{{MRTD: mrtd, RTMR0: rtmr0}}},
+		{Tag: "v0.0.19", Digest: digest, RTMR1: rtmr2, RTMR2: rtmr1, Platforms: []PlatformMeasurement{{MRTD: mrtd, RTMR0: rtmr0}, {MRTD: mrtd, RTMR0: rtmr1}}},
+	}
+	if len(pins) != 2 || !pins[0].Equal(want[0]) || !pins[1].Equal(want[1]) {
+		t.Fatalf("pins = %+v", pins)
+	}
+	if pins[0].Equal(pins[1]) || pins[0].Equal(ReleasePin{Tag: "v0.0.18", Digest: digest, RTMR1: rtmr1, RTMR2: rtmr2}) {
+		t.Fatal("Equal ignores a measurement")
+	}
+	// The order of the platforms does not count. Their values do.
+	reversed := want[1]
+	reversed.Platforms = []PlatformMeasurement{want[1].Platforms[1], want[1].Platforms[0]}
+	if !pins[1].Equal(reversed) || !reversed.Equal(pins[1]) {
+		t.Fatal("Equal depends on the order of the platforms")
+	}
+	replaced := want[1]
+	replaced.Platforms = []PlatformMeasurement{want[1].Platforms[0], {MRTD: mrtd, RTMR0: rtmr2}}
+	if pins[1].Equal(replaced) || replaced.Equal(pins[1]) {
+		t.Fatal("Equal ignores a platform value")
+	}
+
+	// Both releases have a correct entry here, so only the check of the
+	// key refuses the third entry.
+	for name, extra := range map[string]string{
+		"release that is not listed": entry("v0.0.20@"+digest, rtmr1, rtmr2, one),
+		"tag only":                   entry("v0.0.18", rtmr1, rtmr2, one),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := FromBytes([]byte(model(both + extra)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseModelPins(cfg.Models["glm"]); err == nil || !strings.Contains(err.Error(), "is not a listed release") {
+				t.Fatalf("err = %v, want an entry that names no listed release", err)
+			}
+		})
+	}
+
+	// A config with no measurements parses, and it gives no pins.
+	cfg, err = FromBytes([]byte(model("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseModelPins(cfg.Models["glm"]); err == nil || !strings.Contains(err.Error(), "has no pinned measurements") {
+		t.Fatalf("err = %v, want a missing measurement", err)
+	}
+	cfg, err = FromBytes([]byte(model("    measurements:\n" + entry("v0.0.18@"+digest, rtmr1, rtmr2, one))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseModelPins(cfg.Models["glm"]); err == nil || !strings.Contains(err.Error(), "v0.0.19@"+digest+" has no pinned measurements") {
+		t.Fatalf("err = %v, want a missing measurement for v0.0.19", err)
+	}
+
+	// The image config is refused for each of these. A runtime config with
+	// the same block still parses: its measurements are not read.
+	good := entry("v0.0.19@"+digest, rtmr2, rtmr1, one)
+	for name, measurements := range map[string]string{
+		"uppercase rtmr1":           entry("v0.0.18@"+digest, strings.ToUpper(rtmr1), rtmr2, one),
+		"short rtmr1":               entry("v0.0.18@"+digest, rtmr1[:64], rtmr2, one),
+		"long rtmr2":                entry("v0.0.18@"+digest, rtmr1, rtmr2+"00", one),
+		"missing rtmr2":             "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + ", platforms: " + one + "}\n",
+		"missing platforms":         "      v0.0.18@" + digest + ": {rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"empty platforms":           entry("v0.0.18@"+digest, rtmr1, rtmr2, "[]"),
+		"missing mrtd":              entry("v0.0.18@"+digest, rtmr1, rtmr2, "[{rtmr0: "+rtmr0+"}]"),
+		"missing rtmr0":             entry("v0.0.18@"+digest, rtmr1, rtmr2, "[{mrtd: "+mrtd+"}]"),
+		"short mrtd":                entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd[:64], rtmr0)+"]"),
+		"uppercase rtmr0":           entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, strings.ToUpper(rtmr0))+"]"),
+		"bad second platform":       entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, rtmr0)+", "+platform(mrtd, "")+"]"),
+		"platform listed two times": entry("v0.0.18@"+digest, rtmr1, rtmr2, "["+platform(mrtd, rtmr0)+", "+platform(mrtd, rtmr0)+"]"),
+		"old form with one pair":    "      v0.0.18@" + digest + ": {mrtd: " + mrtd + ", rtmr0: " + rtmr0 + ", rtmr1: " + rtmr1 + ", rtmr2: " + rtmr2 + "}\n",
+		"empty entry":               "      v0.0.18@" + digest + ": {}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := FromBytes([]byte(model("    measurements:\n" + measurements + good)))
+			if err != nil {
+				t.Fatalf("a config with this block does not parse: %v", err)
+			}
+			if _, err := ParseModelPins(cfg.Models["glm"]); err == nil {
+				t.Fatal("accepted as image pins")
+			}
+		})
+	}
+}

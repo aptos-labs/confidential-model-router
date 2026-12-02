@@ -325,14 +325,29 @@ func TestBackendAuthOriginScopeAndRedirect(t *testing.T) {
 	defer upstream.Close()
 	host := strings.TrimPrefix(upstream.URL, "https://")
 	credentials := testBackendCredentials(t, host)
-	for _, target := range []string{other.URL, "http://" + host} {
-		r := httptest.NewRequest(http.MethodPost, target, nil)
+	// A host with no scoped credential gets neither the backend credential nor
+	// the caller's own. A model with no scoped credentials keeps the caller's.
+	for _, tc := range []struct{ target, model, want string }{
+		{other.URL, "selected", ""},
+		{"http://" + host, "selected", "Bearer customer-test"},
+		{other.URL, "unscoped", "Bearer customer-test"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, tc.target, nil)
 		r.Header.Set("Authorization", "Bearer customer-test")
-		r = r.WithContext(withBackendCredentials(r.Context(), credentials, "selected"))
+		r = r.WithContext(withBackendCredentials(r.Context(), credentials, tc.model))
 		applyBackendAuthorization(r)
-		if r.Header.Get("Authorization") != "Bearer customer-test" {
-			t.Fatal("credential leaked across origin")
+		if got := r.Header.Get("Authorization"); got != tc.want {
+			t.Fatalf("%s model %s: Authorization = %q, want %q", tc.target, tc.model, got, tc.want)
 		}
+	}
+	unlisted := &Enclave{host: strings.TrimPrefix(other.URL, "https://"), modelName: "selected", backendAuth: credentials}
+	sent, err := postToEnclave(context.Background(), other.Client(), unlisted, "/v1/chat/completions", nil, http.Header{"Authorization": {"Bearer customer-test"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent.Body.Close()
+	if leaked := <-leaks; leaked != "" {
+		t.Fatalf("a host with no scoped credential received Authorization %q", leaked)
 	}
 	e := &Enclave{host: host, modelName: "selected", backendAuth: credentials}
 	resp, err := postToEnclave(context.Background(), upstream.Client(), e, "/v1/chat/completions", nil, http.Header{}, nil)

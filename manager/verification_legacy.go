@@ -33,9 +33,9 @@ import (
 // authorize new requests; the refresh cadence in attestationRefreshDue keeps it
 // well ahead of that bound while the backend remains reachable.
 //
-// For TDX, the v3 attestation's captured Intel collateral is replayed as well.
-// That checks TCB status, revocation, and the module policy. Its nextUpdate is
-// not the freshness deadline above.
+// A backend must attest as tdx-guest/v2. The v3 attestation's captured Intel
+// collateral is replayed as well. That checks TCB status, revocation, and the
+// module policy. Its nextUpdate is not the freshness deadline above.
 const (
 	hardwareMeasurementsRepo = "tinfoilsh/hardware-measurements"
 	legacyVerificationTTL    = 2 * attestationRenewalWindow
@@ -75,7 +75,7 @@ func newReleaseVerifier() *releaseVerifier {
 		repos:          map[string][]config.ReleasePin{},
 		now:            time.Now,
 		fetchDocument:  fetchAttestationDocument,
-		verifyDocument: (*legacyattestation.Document).Verify,
+		verifyDocument: verifyBoundedDocument,
 		fetchV3:        fetchAttestationV3,
 	}
 	r.verifyCode = r.verifySigstoreCode
@@ -86,6 +86,16 @@ func newReleaseVerifier() *releaseVerifier {
 
 func verifyEnclave(host, repo string) (*verify.Verification, error) {
 	return defaultReleaseVerifier.verify(host, repo)
+}
+
+// verifyBoundedDocument checks the expanded size of the document body before
+// the vendored verifier reads it. That verifier expands the gzip body with no
+// limit, and recover cannot catch an out-of-memory failure.
+func verifyBoundedDocument(doc *legacyattestation.Document) (*legacyattestation.Verification, error) {
+	if _, err := decompressQuote(doc.Body); err != nil {
+		return nil, fmt.Errorf("attestation document body: %w", err)
+	}
+	return doc.Verify()
 }
 
 // verify bounds the whole verification. Sigstore trust-root loading uses the
@@ -100,8 +110,17 @@ func (r *releaseVerifier) verify(host, repo string) (*verify.Verification, error
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		v, err := r.verifyWithin(ctx, host, repo)
-		done <- outcome{v, err}
+		// An exit with no result, for example runtime.Goexit, must not read as success.
+		o := outcome{err: fmt.Errorf("verifying %s: verification did not complete", host)}
+		// The quote, the collateral and the bundles are backend-supplied bytes.
+		// A parser panic on them must fail this verification, not the router.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				o = outcome{err: fmt.Errorf("verifying %s: attestation parser panicked: %v", host, recovered)}
+			}
+			done <- o
+		}()
+		o.verification, o.err = r.verifyWithin(ctx, host, repo)
 	}()
 	select {
 	case o := <-done:
@@ -116,6 +135,18 @@ func (r *releaseVerifier) verifyWithin(ctx context.Context, host, repo string) (
 	if err != nil {
 		return nil, fmt.Errorf("fetching attestation: %w", err)
 	}
+	// The backend writes the format field of its own document, and the verifier
+	// selects its checks from that field. Only tdx-guest/v2 gets the platform
+	// policy, the RTMR3 check and the hardware measurements below, so no other
+	// format may authorize a backend.
+	if doc == nil || doc.Format != legacyattestation.TdxGuestV2 {
+		var format legacyattestation.PredicateType
+		if doc != nil {
+			format = doc.Format
+		}
+		// The format is backend-supplied text of any length: print a prefix only.
+		return nil, fmt.Errorf("attestation format %.64q is not accepted: backends must attest as %s", string(format), legacyattestation.TdxGuestV2)
+	}
 	codePins, hardwarePins, err := r.pinsFor(repo)
 	if err != nil {
 		return nil, err
@@ -126,6 +157,9 @@ func (r *releaseVerifier) verifyWithin(ctx context.Context, host, repo string) (
 	}
 	if verified.Measurement == nil {
 		return nil, errors.New("attestation document carries no measurement")
+	}
+	if verified.Measurement.Type != legacyattestation.TdxGuestV2 {
+		return nil, fmt.Errorf("attestation measurement type %.64q is not accepted", string(verified.Measurement.Type))
 	}
 	if verified.TLSPublicKeyFP == "" {
 		return nil, errors.New("verified attestation has no TLS key fingerprint")
@@ -147,36 +181,44 @@ func (r *releaseVerifier) verifyWithin(ctx context.Context, host, repo string) (
 	if err != nil {
 		return nil, fmt.Errorf("verifying release attestation of %s@%s: %w", repo, pin.Tag, err)
 	}
+	if err := requirePinnedMeasurement(source, pin); err != nil {
+		return nil, fmt.Errorf("release statement of %s@%s: %w", repo, pin.Tag, err)
+	}
 	if err := verified.Measurement.Equals(source); err != nil {
 		return nil, fmt.Errorf("enclave does not match %s@%s: %w", repo, pin.Tag, err)
 	}
 	tag := pin.Tag
-	if verified.Measurement.Type == legacyattestation.TdxGuestV2 {
-		if r.checkTdx != nil {
-			if err := r.checkTdx(doc, v3); err != nil {
-				return nil, fmt.Errorf("checking TDX platform policy: %w", err)
-			}
-		}
-		// Release attestations cover RTMR1 and RTMR2 only; a nonzero RTMR3 means
-		// the guest extended its measurements at runtime.
-		if len(verified.Measurement.Registers) != 5 || verified.Measurement.Registers[4] != measurement.RTMR3_ZERO {
-			return nil, errors.New("TDX RTMR3 is not zero")
-		}
-		catalog, err := hardwareReference(v3)
-		if err != nil {
-			return nil, err
-		}
-		hardwarePin, ok := findReleasePin(hardwarePins, catalog.tag, catalog.digest)
-		if !ok {
-			return nil, fmt.Errorf("hardware measurements %s@%s are not pinned", catalog.tag, catalog.digest)
-		}
-		hardware, err := r.cachedHardware(catalog.bundle, hardwareMeasurementsRepo, hardwarePin.Tag, hardwarePin.Digest)
-		if err != nil {
-			return nil, fmt.Errorf("verifying hardware measurements release: %w", err)
-		}
-		if _, err := legacyattestation.VerifyHardware(hardware, verified.Measurement); err != nil {
-			return nil, fmt.Errorf("verifying hardware measurements: %w", err)
-		}
+	// The platform checks are not optional. A verifier with no policy fails closed.
+	if r.checkTdx == nil {
+		return nil, errors.New("TDX platform policy is not configured")
+	}
+	if err := r.checkTdx(doc, v3); err != nil {
+		return nil, fmt.Errorf("checking TDX platform policy: %w", err)
+	}
+	// Release attestations cover RTMR1 and RTMR2 only; a nonzero RTMR3 means
+	// the guest extended its measurements at runtime.
+	if len(verified.Measurement.Registers) != 5 || verified.Measurement.Registers[4] != measurement.RTMR3_ZERO {
+		return nil, errors.New("TDX RTMR3 is not zero")
+	}
+	// The image decides first. Its refusal names the observed values, also
+	// for a pair that the catalog does not list.
+	if err := requirePinnedPlatform(verified.Measurement, pin); err != nil {
+		return nil, fmt.Errorf("guest of %s@%s: %w", repo, pin.Tag, err)
+	}
+	catalog, err := hardwareReference(v3)
+	if err != nil {
+		return nil, err
+	}
+	hardwarePin, ok := findReleasePin(hardwarePins, catalog.tag, catalog.digest)
+	if !ok {
+		return nil, fmt.Errorf("hardware measurements %s@%s are not pinned", catalog.tag, catalog.digest)
+	}
+	hardware, err := r.cachedHardware(catalog.bundle, hardwareMeasurementsRepo, hardwarePin.Tag, hardwarePin.Digest)
+	if err != nil {
+		return nil, fmt.Errorf("verifying hardware measurements release: %w", err)
+	}
+	if _, err := legacyattestation.VerifyHardware(hardware, verified.Measurement); err != nil {
+		return nil, fmt.Errorf("verifying hardware measurements: %w", err)
 	}
 
 	now := r.now()

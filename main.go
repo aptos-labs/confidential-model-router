@@ -955,6 +955,9 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 					return
 				}
 				admission.applyPriority(body, r.URL.Path, modelName)
+				// After admission, so that a refused request costs no walk.
+				// Before every dispatch and before applyCacheSalt.
+				scopeMediaIDs(body, apiKey)
 
 				if r.URL.Path == "/v1/responses" || r.URL.Path == "/v1/chat/completions" {
 					switch r.URL.Path {
@@ -1090,6 +1093,7 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 				return
 			}
 			if speechBody != nil {
+				scopeMediaIDs(speechBody, apiKey)
 				// Speech does not support cache salting.
 				applyCacheSalt(speechBody, r.URL.Path, apiKey, false)
 				stripVLLMInternalFields(speechBody)

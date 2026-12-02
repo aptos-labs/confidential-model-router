@@ -60,6 +60,11 @@ type Model struct {
 	Overload     *OverloadConfig     `yaml:"overload,omitempty"`
 	CacheRoute   *CacheRouteConfig   `yaml:"cache_route,omitempty"`
 	Reservations []ReservationConfig `yaml:"reservations,omitempty"`
+
+	// Measurements maps each entry of Releases to the registers of its
+	// guest. They are read from the image's config only, and ParseModelPins
+	// validates them there. In a runtime config they are ignored.
+	Measurements map[string]ReleaseMeasurement `yaml:"measurements,omitempty"`
 }
 
 // OverloadConfig describes optional overload thresholds for a model.

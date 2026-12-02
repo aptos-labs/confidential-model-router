@@ -1,6 +1,8 @@
-# Trust anchor baked into the image. Repo pins, release digests, the hardware
-# catalog, and backend credentials are fixed here; a change requires a router
-# release. Live hostnames, overload, and cache-route settings refresh from
+# Trust anchor baked into the image. Repo pins, release digests, release
+# measurements, the hardware catalog, and backend credentials are fixed here;
+# a change requires a router release. The backend hostnames listed here are
+# fixed too: UPDATE_CONFIG_URL can remove a listed host and restore it, and
+# cannot add one. Overload and cache-route settings refresh from
 # UPDATE_CONFIG_URL.
 
 # tinfoilsh/hardware-measurements v0.0.47, the catalog the ATC serves.
@@ -16,6 +18,23 @@ models:
     # pinned here.
     releases:
       - v0.0.19@8ef040162fbccecf54a7ad2c7602908b9f8535fa307cc092ea7a03bcd84cf2d5
+    # The measurements of a guest of each release. RTMR1 and RTMR2 are the
+    # values that the signed release statement must carry
+    # (predicate.tdx_measurement in
+    # `gh api repos/<repo>/attestations/sha256:<digest>`). Each platform is a
+    # pair of MRTD and RTMR0: the values of the firmware, the VM shape and the
+    # launcher. A pair is one entry of the pinned hardware-measurements
+    # catalog. List a second pair to move the hosts of a release to another
+    # launcher or VM shape one at a time. Compare all values with a running
+    # guest of that release before you pin a release.
+    measurements:
+      v0.0.19@8ef040162fbccecf54a7ad2c7602908b9f8535fa307cc092ea7a03bcd84cf2d5:
+        rtmr1: a787299fe2e84295a406dde367abac5b40128c1e13aa81dfde4a5c2e39682e45cde7bb84cefc7f33f25ac645fc265030
+        rtmr2: 8781b531d0a5df797aa90e7d174586d645fdd14ccdc3f2098cbf8f38c68e7b8052cdf8fb366a73a16a1208d07123d2c7
+        platforms:
+          # Catalog entry large_1d_v011.
+          - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
+            rtmr0: 75269d07eba2075bbe1bc10448a68e45ff2475b71c78297d4c0f9fc83df241babab9928c6ceb5d198dc7cb754dc48014
     backend_auth_env: GLM_BACKEND_API_KEY
     enclaves:
       - host1.inference.aptoslabs.com
@@ -37,6 +56,14 @@ models:
     # The host boots Intel TDX module 2.0.20 (see acceptedMrSeams).
     releases:
       - v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6
+    measurements:
+      v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6:
+        rtmr1: a787299fe2e84295a406dde367abac5b40128c1e13aa81dfde4a5c2e39682e45cde7bb84cefc7f33f25ac645fc265030
+        rtmr2: 37b3770ad9bce6d41815917b65e960f9d6572ea0c3b91fd70c9b51da871b48d4e9bbd3d44c3e104323cfa1e13ec7c07e
+        platforms:
+          # Catalog entry extra_large_2d_b300_5disk_v011.
+          - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
+            rtmr0: 2194f14f56de0394b7f89bdc90c03972adf7d3808ddde6cd399e04cc5720ea978e14cf956379d6cad892a8349410e9d4
     backend_auth_env: KIMI_BACKEND_API_KEY
     enclaves:
       - host2.inference.aptoslabs.com

@@ -57,6 +57,9 @@ type Model struct {
 	// pinnedReleases is the image's approved tag@digest list. Runtime config
 	// cannot replace it.
 	pinnedReleases []string
+	// pinnedHosts is the image's backend host list. Runtime config may remove
+	// a listed host and restore it. It cannot add a host.
+	pinnedHosts map[string]bool
 	// Reservations is excluded from JSON: Status() feeds the public
 	// /.well-known/tinfoil-proxy endpoint, and org and user ids must not be
 	// exposed there.
@@ -733,12 +736,32 @@ func (em *EnclaveManager) addModel(modelName string, modelConfig config.Model) {
 		Overload:          modelConfig.Overload,
 		CacheRoute:        modelConfig.CacheRoute,
 		pinnedReleases:    append([]string(nil), modelConfig.Releases...),
+		pinnedHosts:       make(map[string]bool, len(modelConfig.Hostnames)),
+	}
+	for _, host := range modelConfig.Hostnames {
+		model.pinnedHosts[host] = true
 	}
 	model.setConfiguredHosts(modelConfig.Hostnames)
 	model.applyReservations(modelName, modelConfig.Reservations, modelConfig.Hostnames)
 	em.models.Store(modelName, model)
 	cacheroute.SetMode(modelName, modelConfig.CacheRoute)
 	cacheroute.SetPoolInfo(modelName, modelConfig.Hostnames)
+}
+
+// allowedHosts drops the runtime hostnames that the image does not list. The
+// runtime config comes from the control plane. If it could add a host, the
+// attestation check would be the only control between that host and customer
+// prompts, and anyone can run a published release on hardware that they own.
+func (m *Model) allowedHosts(name string, hostnames []string) []string {
+	allowed := make([]string, 0, len(hostnames))
+	for _, host := range hostnames {
+		if m.pinnedHosts[host] {
+			allowed = append(allowed, host)
+			continue
+		}
+		log.Errorf("hostname %.128q for model %s is not in the image and was ignored. Publish a new router release to add a backend host.", host, name)
+	}
+	return allowed
 }
 
 func (m *Model) setConfiguredHosts(hostnames []string) {
@@ -792,17 +815,21 @@ func (em *EnclaveManager) sync() error {
 			if len(configModel.Releases) > 0 && !sameReleaseList(model.pinnedReleases, configModel.Releases) {
 				log.Errorf("release pins for model %s differ from the image and were ignored. Publish a new router release to change them.", modelName)
 			}
+			if len(configModel.Measurements) > 0 {
+				log.Errorf("release measurements for model %s in the runtime config were ignored. They are read from the image only. Publish a new router release to change them.", modelName)
+			}
 			log.Tracef("Updating config for model %s", modelName)
+			hostnames := model.allowedHosts(modelName, configModel.Hostnames)
 			model.mu.Lock()
-			model.setConfiguredHosts(configModel.Hostnames)
+			model.setConfiguredHosts(hostnames)
 			model.Overload = configModel.Overload
 			model.CacheRoute = configModel.CacheRoute
-			model.applyReservations(modelName, configModel.Reservations, configModel.Hostnames)
+			model.applyReservations(modelName, configModel.Reservations, hostnames)
 			for host, enclave := range model.Enclaves {
 				enclave.updateOverloadConfig(model.overloadForHostLocked(host), model.spillPoliciesLocked(host))
 			}
 			cacheroute.SetMode(modelName, configModel.CacheRoute)
-			cacheroute.SetPoolInfo(modelName, configModel.Hostnames)
+			cacheroute.SetPoolInfo(modelName, hostnames)
 
 			// Remove enclaves that are no longer in the config
 			for existingHost := range model.Enclaves {

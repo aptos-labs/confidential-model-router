@@ -91,6 +91,8 @@ func handleInputTokens(
 		return
 	}
 
+	scopeMediaIDs(body, apiKey)
+
 	modelName, err := inputTokensModel(body, resolveModel)
 	if err != nil {
 		writeError(w, asAPIError(err))

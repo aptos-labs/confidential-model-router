@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/tinfoilsh/confidential-model-router/config"
 	"github.com/tinfoilsh/tinfoil-go/verify/measurement"
 	legacyattestation "github.com/tinfoilsh/verifier/attestation"
+	"gopkg.in/yaml.v2"
 )
 
 const (
@@ -49,6 +52,19 @@ type legacyFixture struct {
 	omitHardware  bool
 }
 
+// legacyTestPin is a release pin with the measurements of the fixture guest.
+func legacyTestPin(tag, digest string) config.ReleasePin {
+	return config.ReleasePin{
+		Tag: tag, Digest: digest, RTMR1: legacyTestRTMR1, RTMR2: legacyTestRTMR2,
+		Platforms: []config.PlatformMeasurement{{MRTD: legacyTestMRTD, RTMR0: legacyTestRTMR0}},
+	}
+}
+
+// legacyTestEntry is the YAML measurement entry for legacyTestPin.
+func legacyTestEntry(tag, digest, rtmr2 string) string {
+	return fmt.Sprintf("      %s@%s: {rtmr1: %s, rtmr2: %s, platforms: [{mrtd: %s, rtmr0: %s}]}\n", tag, digest, legacyTestRTMR1, rtmr2, legacyTestMRTD, legacyTestRTMR0)
+}
+
 func newLegacyFixture() *legacyFixture {
 	f := &legacyFixture{
 		now: time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC),
@@ -77,8 +93,9 @@ func newLegacyFixture() *legacyFixture {
 		hardware: map[string][]*legacyattestation.HardwareMeasurement{},
 		now:      func() time.Time { return f.now },
 		fetchDocument: func(context.Context, string) (*legacyattestation.Document, error) {
-			return &legacyattestation.Document{}, nil
+			return &legacyattestation.Document{Format: legacyattestation.TdxGuestV2}, nil
 		},
+		checkTdx: func(*legacyattestation.Document, []byte) error { return nil },
 		verifyDocument: func(*legacyattestation.Document) (*legacyattestation.Verification, error) {
 			return &legacyattestation.Verification{Measurement: f.enclave, TLSPublicKeyFP: legacyTestTLS, HPKEPublicKey: legacyTestHPKE}, nil
 		},
@@ -99,7 +116,7 @@ func newLegacyFixture() *legacyFixture {
 		},
 	}
 	f.verifier.setPins(
-		map[string][]config.ReleasePin{legacyTestRepo: {{Tag: f.tag, Digest: f.digest}}},
+		map[string][]config.ReleasePin{legacyTestRepo: {legacyTestPin(f.tag, f.digest)}},
 		[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
 	)
 	return f
@@ -248,6 +265,198 @@ func TestLegacyVerificationRejectsUnpinnedRelease(t *testing.T) {
 	}
 }
 
+// A statement that names the pinned digest and carries other measurements
+// must not approve a guest that matches those measurements.
+func TestLegacyVerificationRequiresPinnedMeasurements(t *testing.T) {
+	other := strings.Repeat("7", 96)
+	for name, change := range map[string]func(*legacyFixture){
+		"other RTMR1": func(f *legacyFixture) {
+			f.source.Registers[1], f.enclave.Registers[2] = other, other
+		},
+		"other RTMR2": func(f *legacyFixture) {
+			f.source.Registers[2], f.enclave.Registers[3] = other, other
+		},
+		"statement of the guest type": func(f *legacyFixture) {
+			f.source = &legacyattestation.Measurement{Type: legacyattestation.TdxGuestV2, Registers: append([]string(nil), f.enclave.Registers...)}
+		},
+		"statement with one more register": func(f *legacyFixture) {
+			f.source.Registers = append(f.source.Registers, other)
+		},
+		// Only the type check refuses these two: the registers are the
+		// pinned ones.
+		"SEV statement with the pinned registers": func(f *legacyFixture) {
+			f.source.Type = legacyattestation.SevGuestV2
+		},
+		"guest-type statement with the pinned registers": func(f *legacyFixture) {
+			f.source.Type = legacyattestation.TdxGuestV2
+		},
+		// Only the empty-pin check refuses this: the empty registers
+		// are equal to the empty pin.
+		"empty registers and a pin with no measurements": func(f *legacyFixture) {
+			f.source.Registers[1], f.source.Registers[2] = "", ""
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {{Tag: f.tag, Digest: f.digest}}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+		},
+		"no statement measurement": func(f *legacyFixture) {
+			f.source = nil
+		},
+		"pin with no measurements": func(f *legacyFixture) {
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {{Tag: f.tag, Digest: f.digest}}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLegacyFixture()
+			change(f)
+			_, err := f.verify(t)
+			if err == nil || !strings.Contains(err.Error(), "release statement of "+legacyTestRepo+"@v0.0.18") {
+				t.Fatalf("err = %v, want a refused release statement", err)
+			}
+		})
+	}
+}
+
+// A catalog statement that names the pinned digest and carries other MRTD and
+// RTMR0 values must not approve a guest that matches those values.
+func TestLegacyVerificationRequiresPinnedPlatform(t *testing.T) {
+	other := strings.Repeat("7", 96)
+	for name, change := range map[string]func(*legacyFixture){
+		"other MRTD": func(f *legacyFixture) {
+			f.enclave.Registers[0] = other
+			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x", MRTD: other, RTMR0: legacyTestRTMR0})
+		},
+		"other RTMR0": func(f *legacyFixture) {
+			f.enclave.Registers[1] = other
+			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x", MRTD: legacyTestMRTD, RTMR0: other})
+		},
+		// The pair is a catalog entry, but not the entry of this release.
+		"other catalog entry": func(f *legacyFixture) {
+			f.enclave.Registers[0], f.enclave.Registers[1] = f.hardware[0].MRTD, f.hardware[0].RTMR0
+		},
+		"pin with no platform": func(f *legacyFixture) {
+			pin := legacyTestPin(f.tag, f.digest)
+			pin.Platforms = nil
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {pin}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+		},
+		// Only the empty-value check refuses this: the empty registers
+		// are equal to the empty pair.
+		"empty registers and a platform with no values": func(f *legacyFixture) {
+			f.enclave.Registers[0], f.enclave.Registers[1] = "", ""
+			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x"})
+			pin := legacyTestPin(f.tag, f.digest)
+			pin.Platforms = []config.PlatformMeasurement{{}}
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {pin}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLegacyFixture()
+			change(f)
+			_, err := f.verify(t)
+			if err == nil || !strings.Contains(err.Error(), "guest of "+legacyTestRepo+"@v0.0.18") {
+				t.Fatalf("err = %v, want a refused guest", err)
+			}
+			// The refusal names the two observed values, so that an
+			// operator can find the cause.
+			want := fmt.Sprintf("MRTD %q and RTMR0 %q", f.enclave.Registers[0], f.enclave.Registers[1])
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want it to name %s", err, want)
+			}
+		})
+	}
+
+	// The pair needs no catalog entry for a refusal with its values, and a
+	// value of any length is cut.
+	f := newLegacyFixture()
+	f.enclave.Registers[0], f.enclave.Registers[1] = strings.Repeat("a", 4096), strings.Repeat("b", 4096)
+	_, err := f.verify(t)
+	if err == nil || !strings.Contains(err.Error(), "guest of "+legacyTestRepo+"@v0.0.18") {
+		t.Fatalf("err = %v, want a refused guest", err)
+	}
+	if len(err.Error()) > 512 || !strings.Contains(err.Error(), strings.Repeat("a", 96)) || strings.Contains(err.Error(), strings.Repeat("a", 97)) {
+		t.Fatalf("the refusal does not cut a long value to 96 characters: %d bytes", len(err.Error()))
+	}
+}
+
+// A release can list more than one platform, so that its hosts can change
+// their launcher or VM shape one at a time.
+func TestLegacyVerificationAcceptsEachListedPlatform(t *testing.T) {
+	second := config.PlatformMeasurement{MRTD: strings.Repeat("6", 96), RTMR0: strings.Repeat("8", 96)}
+	third := config.PlatformMeasurement{MRTD: strings.Repeat("6", 96), RTMR0: legacyTestRTMR0}
+	for name, tc := range map[string]struct {
+		guest  config.PlatformMeasurement
+		accept bool
+	}{
+		"first platform":  {guest: config.PlatformMeasurement{MRTD: legacyTestMRTD, RTMR0: legacyTestRTMR0}, accept: true},
+		"second platform": {guest: second, accept: true},
+		// MRTD of the second platform with RTMR0 of the first: the values
+		// are a pair, not two lists.
+		"mixed pair": {guest: third},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLegacyFixture()
+			pin := legacyTestPin(f.tag, f.digest)
+			pin.Platforms = append(pin.Platforms, second)
+			f.verifier.setPins(
+				map[string][]config.ReleasePin{legacyTestRepo: {pin}},
+				[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+			)
+			f.enclave.Registers[0], f.enclave.Registers[1] = tc.guest.MRTD, tc.guest.RTMR0
+			f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x", MRTD: tc.guest.MRTD, RTMR0: tc.guest.RTMR0})
+			_, err := f.verify(t)
+			if tc.accept && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.accept && (err == nil || !strings.Contains(err.Error(), "are not a pinned pair of the release")) {
+				t.Fatalf("err = %v, want a refused guest", err)
+			}
+		})
+	}
+}
+
+// With two pinned releases, a guest is checked against the platforms of the
+// release that it runs, not against those of the other release.
+func TestLegacyVerificationUsesThePlatformsOfTheClaimedRelease(t *testing.T) {
+	otherPlatform := config.PlatformMeasurement{MRTD: strings.Repeat("6", 96), RTMR0: strings.Repeat("8", 96)}
+	fixture := func(order string) *legacyFixture {
+		f := newLegacyFixture()
+		running := legacyTestPin(f.tag, f.digest)
+		other := legacyTestPin("v0.0.19", strings.Repeat("c", 64))
+		other.Platforms = []config.PlatformMeasurement{otherPlatform}
+		pins := []config.ReleasePin{running, other}
+		if order == "other first" {
+			pins = []config.ReleasePin{other, running}
+		}
+		f.verifier.setPins(
+			map[string][]config.ReleasePin{legacyTestRepo: pins},
+			[]config.ReleasePin{{Tag: f.hwTag, Digest: f.hwDigest}},
+		)
+		f.hardware = append(f.hardware, &legacyattestation.HardwareMeasurement{ID: "added@x", MRTD: otherPlatform.MRTD, RTMR0: otherPlatform.RTMR0})
+		return f
+	}
+	for _, order := range []string{"running first", "other first"} {
+		t.Run(order, func(t *testing.T) {
+			if _, err := fixture(order).verify(t); err != nil {
+				t.Fatalf("a guest on its own platform: %v", err)
+			}
+			f := fixture(order)
+			f.enclave.Registers[0], f.enclave.Registers[1] = otherPlatform.MRTD, otherPlatform.RTMR0
+			if _, err := f.verify(t); err == nil || !strings.Contains(err.Error(), "guest of "+legacyTestRepo+"@v0.0.18") {
+				t.Fatalf("a guest on the platform of the other release: err = %v", err)
+			}
+		})
+	}
+}
+
 func TestLegacyVerificationCachesImmutableReleaseData(t *testing.T) {
 	f := newLegacyFixture()
 	for range 3 {
@@ -268,43 +477,155 @@ func TestLegacyVerificationCachesImmutableReleaseData(t *testing.T) {
 	}
 }
 
-func TestLegacyVerificationChecksTdxPolicyOnly(t *testing.T) {
-	tdx := newLegacyFixture()
+func TestLegacyVerificationAlwaysChecksTdxPolicy(t *testing.T) {
+	f := newLegacyFixture()
 	var checked atomic.Int32
-	tdx.verifier.checkTdx = func(_ *legacyattestation.Document, v3 []byte) error {
+	f.verifier.checkTdx = func(_ *legacyattestation.Document, v3 []byte) error {
 		checked.Add(1)
 		if !strings.Contains(string(v3), sigstoreCodeFormat) {
 			t.Fatal("TDX policy did not receive the v3 document")
 		}
 		return nil
 	}
-	if _, err := tdx.verify(t); err != nil {
+	if _, err := f.verify(t); err != nil {
 		t.Fatal(err)
 	}
 	if checked.Load() != 1 {
 		t.Fatalf("TDX policy checks = %d", checked.Load())
 	}
 
-	sev := newLegacyFixture()
-	sev.enclave = &legacyattestation.Measurement{Type: legacyattestation.SevGuestV2, Registers: []string{sev.source.Registers[0]}}
-	sev.verifier.checkTdx = func(*legacyattestation.Document, []byte) error {
-		t.Fatal("SEV verification consulted the TDX policy")
-		return nil
+	failing := newLegacyFixture()
+	failing.verifier.checkTdx = func(*legacyattestation.Document, []byte) error { return errors.New("debug TD") }
+	if _, err := failing.verify(t); err == nil || !strings.Contains(err.Error(), "debug TD") {
+		t.Fatalf("a failed platform policy was accepted: %v", err)
 	}
-	if _, err := sev.verify(t); err != nil {
-		t.Fatal(err)
+
+	unset := newLegacyFixture()
+	unset.verifier.checkTdx = nil
+	if _, err := unset.verify(t); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("a verifier with no platform policy must fail closed: %v", err)
 	}
 }
 
-func TestLegacyVerificationSkipsHardwareForSEV(t *testing.T) {
-	f := newLegacyFixture()
-	f.enclave = &legacyattestation.Measurement{Type: legacyattestation.SevGuestV2, Registers: []string{f.source.Registers[0]}}
-	f.hardware = nil
-	if _, err := f.verify(t); err != nil {
-		t.Fatal(err)
+// A backend writes the format field of its document. Every format except
+// tdx-guest/v2 would skip the platform policy, RTMR3 and the hardware
+// measurements, so the router must refuse it before it reads the body.
+func TestLegacyVerificationRejectsOtherDocumentFormats(t *testing.T) {
+	formats := []legacyattestation.PredicateType{
+		legacyattestation.TdxGuestV1,
+		legacyattestation.SevGuestV1,
+		legacyattestation.SevGuestV2,
+		legacyattestation.SnpTdxMultiPlatformV1,
+		"",
+		"https://tinfoil.sh/predicate/tdx-guest/v3",
 	}
-	if f.hardwareReads.Load() != 0 {
-		t.Fatal("SEV-SNP verification must not consult TDX hardware measurements")
+	for _, format := range formats {
+		t.Run(string(format), func(t *testing.T) {
+			f := newLegacyFixture()
+			f.verifier.fetchDocument = func(context.Context, string) (*legacyattestation.Document, error) {
+				return &legacyattestation.Document{Format: format}, nil
+			}
+			f.verifier.verifyDocument = func(*legacyattestation.Document) (*legacyattestation.Verification, error) {
+				t.Fatal("a refused format reached the document verifier")
+				return nil, nil
+			}
+			if _, err := f.verify(t); err == nil || !strings.Contains(err.Error(), "is not accepted") {
+				t.Fatalf("format %q: err = %v", format, err)
+			}
+			if f.releaseChecks.Load() != 0 || f.hardwareReads.Load() != 0 {
+				t.Fatal("a refused format reached release verification")
+			}
+		})
+	}
+}
+
+// The verified measurement type must be tdx-guest/v2 as well. A release
+// attestation holds an SEV-SNP register too, so an SEV measurement that
+// matches it must not pass with no platform checks.
+func TestLegacyVerificationRejectsOtherMeasurementTypes(t *testing.T) {
+	cases := map[string]func(f *legacyFixture) *legacyattestation.Measurement{
+		"sev-snp v2": func(f *legacyFixture) *legacyattestation.Measurement {
+			return &legacyattestation.Measurement{Type: legacyattestation.SevGuestV2, Registers: []string{f.source.Registers[0]}}
+		},
+		"sev-snp v1": func(f *legacyFixture) *legacyattestation.Measurement {
+			return &legacyattestation.Measurement{Type: legacyattestation.SevGuestV1, Registers: []string{f.source.Registers[0]}}
+		},
+		"tdx v1": func(f *legacyFixture) *legacyattestation.Measurement {
+			return &legacyattestation.Measurement{Type: legacyattestation.TdxGuestV1, Registers: f.enclave.Registers}
+		},
+	}
+	for name, enclave := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newLegacyFixture()
+			f.enclave = enclave(f)
+			f.verifier.checkTdx = func(*legacyattestation.Document, []byte) error {
+				t.Fatal("a refused measurement type reached the platform policy")
+				return nil
+			}
+			if _, err := f.verify(t); err == nil || !strings.Contains(err.Error(), "is not accepted") {
+				t.Fatalf("err = %v", err)
+			}
+			if f.releaseChecks.Load() != 0 || f.hardwareReads.Load() != 0 {
+				t.Fatal("a refused measurement type reached release verification")
+			}
+		})
+	}
+}
+
+func TestLegacyVerificationReportsParserPanicAsError(t *testing.T) {
+	f := newLegacyFixture()
+	f.verifier.verifyDocument = func(*legacyattestation.Document) (*legacyattestation.Verification, error) {
+		var registers []string
+		_ = registers[4] // the kind of panic a malformed quote causes in the parser
+		return nil, nil
+	}
+	v, err := f.verifier.verify("host.example", legacyTestRepo)
+	if err == nil || v != nil || !strings.Contains(err.Error(), "panicked") {
+		t.Fatalf("verification = %v, err = %v; want a panic reported as an error", v, err)
+	}
+}
+
+func TestLegacyVerificationWithNoResultIsAnError(t *testing.T) {
+	f := newLegacyFixture()
+	f.verifier.verifyDocument = func(*legacyattestation.Document) (*legacyattestation.Verification, error) {
+		runtime.Goexit()
+		return nil, nil
+	}
+	v, err := f.verifier.verify("host.example", legacyTestRepo)
+	if err == nil || v != nil {
+		t.Fatalf("verification = %v, err = %v; an exit with no result must be an error", v, err)
+	}
+}
+
+// The production document verifier must refuse a body that expands past the
+// quote limit before the vendored verifier reads it.
+func TestDocumentVerifierRefusesExpandingBody(t *testing.T) {
+	doc := &legacyattestation.Document{Format: legacyattestation.TdxGuestV2, Body: compressedZeros(t, 64<<20)}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := newReleaseVerifier().verifyDocument(doc)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "expands to more than") {
+		t.Fatalf("err = %v", err)
+	}
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 16<<20 {
+		t.Fatalf("the refused body made the verifier allocate %d bytes", grown)
+	}
+}
+
+func TestRefusedFormatErrorIsShort(t *testing.T) {
+	f := newLegacyFixture()
+	long := legacyattestation.PredicateType(strings.Repeat("x", 4<<20))
+	f.verifier.fetchDocument = func(context.Context, string) (*legacyattestation.Document, error) {
+		return &legacyattestation.Document{Format: long}, nil
+	}
+	_, err := f.verify(t)
+	if err == nil || !strings.Contains(err.Error(), "is not accepted") {
+		t.Fatalf("err = %.200v", err)
+	}
+	if len(err.Error()) > 512 {
+		t.Fatalf("the error carries %d bytes of backend text", len(err.Error()))
 	}
 }
 
@@ -324,6 +645,80 @@ func TestLegacyVerificationHonorsDeadline(t *testing.T) {
 	}
 }
 
+// The image config must start the router: each pinned release needs its
+// measurements.
+func TestImageConfigPinsMeasurements(t *testing.T) {
+	data, err := os.ReadFile("../config.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The router's parser takes the last of two equal keys with no error.
+	// A strict parse here refuses a duplicate or unknown key in the image.
+	if err := yaml.UnmarshalStrict(data, &config.Config{}); err != nil {
+		t.Fatalf("the image config has a duplicate or unknown key: %v", err)
+	}
+	_, repos, hardware := imagePins(t)
+	if len(repos) == 0 || len(hardware) == 0 {
+		t.Fatalf("the image config pins %d repositories and %d hardware releases", len(repos), len(hardware))
+	}
+	for repo, pins := range repos {
+		for _, pin := range pins {
+			registers := []string{pin.RTMR1, pin.RTMR2}
+			for _, platform := range pin.Platforms {
+				registers = append(registers, platform.MRTD, platform.RTMR0)
+			}
+			if len(pin.Platforms) == 0 {
+				t.Errorf("%s@%s lists no platform", repo, pin.Tag)
+			}
+			for _, register := range registers {
+				if len(register) != 96 {
+					t.Errorf("%s@%s has an incomplete measurement entry", repo, pin.Tag)
+				}
+			}
+		}
+	}
+}
+
+// Two models of one repository share its pins in the verifier, so their
+// entries must be equal.
+func TestModelsOfOneRepositoryNeedEqualMeasurements(t *testing.T) {
+	other := strings.Repeat("7", 96)
+	entry := func(rtmr1, rtmr2, mrtd, rtmr0 string) string {
+		return fmt.Sprintf("      v0.0.18@%s: {rtmr1: %s, rtmr2: %s, platforms: [{mrtd: %s, rtmr0: %s}]}\n", legacyTestDigest, rtmr1, rtmr2, mrtd, rtmr0)
+	}
+	model := func(name, entry string) string {
+		return fmt.Sprintf("  %s:\n    repo: %s\n    releases: [v0.0.18@%s]\n    measurements:\n%s    enclaves: [%s.example]\n",
+			name, legacyTestRepo, legacyTestDigest, entry, name)
+	}
+	first := entry(legacyTestRTMR1, legacyTestRTMR2, legacyTestMRTD, legacyTestRTMR0)
+	head := fmt.Sprintf("hardware_measurements: [v0.0.47@%s]\nmodels:\n", legacyTestHWDigest)
+	const different = "pins a different release set"
+	for name, tc := range map[string]struct {
+		second  string
+		wantErr string
+	}{
+		"equal entries": {second: first},
+		"other RTMR1":   {second: entry(other, legacyTestRTMR2, legacyTestMRTD, legacyTestRTMR0), wantErr: different},
+		"other RTMR2":   {second: entry(legacyTestRTMR1, other, legacyTestMRTD, legacyTestRTMR0), wantErr: different},
+		"other MRTD":    {second: entry(legacyTestRTMR1, legacyTestRTMR2, other, legacyTestRTMR0), wantErr: different},
+		"other RTMR0":   {second: entry(legacyTestRTMR1, legacyTestRTMR2, legacyTestMRTD, other), wantErr: different},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.FromBytes([]byte(head + model("a", first) + model("b", tc.second)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = backendPins(cfg)
+			if tc.wantErr == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestBackendPinsAreRequiredToStart(t *testing.T) {
 	repos, catalog := defaultReleaseVerifier.pinSnapshot()
 	t.Cleanup(func() { defaultReleaseVerifier.setPins(repos, catalog) })
@@ -334,6 +729,12 @@ func TestBackendPinsAreRequiredToStart(t *testing.T) {
 	}
 
 	body := fmt.Sprintf("hardware_measurements: [v0.0.47@%s]\nmodels:\n  glm:\n    repo: %s\n    releases: [v0.0.18@%s]\n    enclaves: [h.example]\n", legacyTestHWDigest, legacyTestRepo, legacyTestDigest)
+	_, err = NewEnclaveManager([]byte(body), "https://control.example", "", "", "", "", "", time.Minute, false)
+	if err == nil || !strings.Contains(err.Error(), "has no pinned measurements") {
+		t.Fatalf("err = %v, want a missing measurement pin", err)
+	}
+
+	body += "    measurements:\n" + legacyTestEntry("v0.0.18", legacyTestDigest, legacyTestRTMR2)
 	em, err := NewEnclaveManager([]byte(body), "https://control.example", "", "", "", "", "", time.Minute, false)
 	if err != nil {
 		t.Fatal(err)
@@ -341,6 +742,9 @@ func TestBackendPinsAreRequiredToStart(t *testing.T) {
 	pins, hardware, err := defaultReleaseVerifier.pinsFor(legacyTestRepo)
 	if err != nil || len(pins) != 1 || pins[0].Tag != "v0.0.18" || pins[0].Digest != legacyTestDigest || len(hardware) != 1 {
 		t.Fatalf("installed pins = %+v %+v err=%v", pins, hardware, err)
+	}
+	if !pins[0].Equal(legacyTestPin("v0.0.18", legacyTestDigest)) {
+		t.Fatalf("installed measurements = %+v", pins[0])
 	}
 	model, ok := em.GetModel("glm")
 	if !ok || len(model.pinnedReleases) != 1 || em.hardwarePins[0] != "v0.0.47@"+legacyTestHWDigest {

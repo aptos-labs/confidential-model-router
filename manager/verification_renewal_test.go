@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tinfoilsh/confidential-model-router/config"
 	"github.com/tinfoilsh/tinfoil-go/enclave"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
@@ -78,6 +79,7 @@ func renewalManager(t *testing.T, server *httptest.Server, expiresAt, verifiedAt
 		Enclaves:        map[string]*Enclave{host: existing},
 		expectedHosts:   1,
 		configuredHosts: map[string]verificationAttempt{host: {}},
+		pinnedHosts:     map[string]bool{host: true},
 	}
 	em := &EnclaveManager{models: &sync.Map{}, verifier: verifier, refreshInterval: renewalTestRefresh}
 	em.models.Store(renewalTestModel, model)
@@ -357,6 +359,65 @@ func TestAttestationRejectsMissingOrExpiredVerificationDeadline(t *testing.T) {
 	}
 }
 
+// The runtime config comes from the control plane. It may remove a host that
+// the image lists. It must not add a host: the router would verify it and send
+// it prompts.
+func TestRuntimeConfigCannotAddBackendHost(t *testing.T) {
+	server, key := renewalServer(t, nil)
+	now := time.Now()
+	listed := strings.TrimPrefix(server.URL, "https://")
+	var verified []string
+	em, model, existing := renewalManager(t, server, now.Add(2*attestationRenewalWindow), now, func(host, _ string) (*verify.Verification, error) {
+		verified = append(verified, host)
+		return renewalVerification(key, now.Add(2*attestationRenewalWindow)), nil
+	})
+	path := t.TempDir() + "/config.yaml"
+	em.updateConfigURL = path
+	write := func(hosts ...string) {
+		t.Helper()
+		quoted := make([]string, len(hosts))
+		for i, host := range hosts {
+			quoted[i] = fmt.Sprintf("%q", host)
+		}
+		body := fmt.Sprintf("models:\n  %s:\n    repo: %s\n    enclaves: [%s]\n", renewalTestModel, renewalTestRepo, strings.Join(quoted, ", "))
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(listed, "unlisted.example:443")
+	if err := em.sync(); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.configuredHosts) != 1 || model.expectedHosts != 1 {
+		t.Fatalf("configured hosts = %v, expected = %d; the runtime config added a host", model.configuredHosts, model.expectedHosts)
+	}
+	if _, ok := model.configuredHosts[listed]; !ok || model.Enclaves[listed] != existing {
+		t.Fatal("the listed backend was dropped")
+	}
+
+	write("unlisted.example:443")
+	if err := em.sync(); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.configuredHosts) != 0 || len(model.Enclaves) != 0 {
+		t.Fatalf("configured hosts = %v, enclaves = %d; want none", model.configuredHosts, len(model.Enclaves))
+	}
+	for _, host := range verified {
+		if host != listed {
+			t.Fatalf("the router verified the unlisted host %s", host)
+		}
+	}
+
+	write(listed)
+	if err := em.sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := model.configuredHosts[listed]; !ok {
+		t.Fatal("a listed host could not be restored")
+	}
+}
+
 func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	server, key := renewalServer(t, nil)
 	now := time.Now()
@@ -368,10 +429,18 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	})
 	pinned := "v0.0.18@" + legacyTestDigest
 	hardware := "v0.0.47@" + legacyTestHWDigest
+	// The model fields below feed a log message only. The verifier holds
+	// the pins that decide.
+	repos, catalog := defaultReleaseVerifier.pinSnapshot()
+	t.Cleanup(func() { defaultReleaseVerifier.setPins(repos, catalog) })
+	installed := legacyTestPin("v0.0.18", legacyTestDigest)
+	installedHardware := config.ReleasePin{Tag: "v0.0.47", Digest: legacyTestHWDigest}
+	defaultReleaseVerifier.setPins(map[string][]config.ReleasePin{renewalTestRepo: {installed}}, []config.ReleasePin{installedHardware})
 	model.pinnedReleases = []string{pinned}
 	em.hardwarePins = []string{hardware}
 	replacement := "v9.9.9@" + strings.Repeat("ab", 32)
 	body := fmt.Sprintf("hardware_measurements: [%q]\nmodels:\n  %s:\n    repo: %s\n    releases: [%q]\n    enclaves: [%q]\n", replacement, renewalTestModel, renewalTestRepo, replacement, existing.host)
+	body += fmt.Sprintf("    measurements:\n      %q: {rtmr1: %s, rtmr2: %s, platforms: [{mrtd: %s, rtmr0: %s}]}\n", replacement, strings.Repeat("c", 96), strings.Repeat("d", 96), strings.Repeat("a", 96), strings.Repeat("b", 96))
 	path := t.TempDir() + "/config.yaml"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -383,7 +452,28 @@ func TestRuntimeConfigCannotReplaceReleasePins(t *testing.T) {
 	if !sameReleaseList(model.pinnedReleases, []string{pinned}) || !sameReleaseList(em.hardwarePins, []string{hardware}) {
 		t.Fatalf("runtime config replaced pins: model=%v hardware=%v", model.pinnedReleases, em.hardwarePins)
 	}
+	code, hardwarePins, err := defaultReleaseVerifier.pinsFor(renewalTestRepo)
+	if err != nil || len(code) != 1 || !code[0].Equal(installed) || len(hardwarePins) != 1 || !hardwarePins[0].Equal(installedHardware) {
+		t.Fatalf("runtime config changed the verifier pins: %+v %+v err=%v", code, hardwarePins, err)
+	}
 	if _, ok := model.configuredHosts[existing.host]; !ok {
 		t.Fatal("ignoring a release pin also dropped the backend")
+	}
+
+	// A measurements block of any form in a runtime config is not read. It
+	// must not stop the sync, which also carries host and overload updates.
+	body = fmt.Sprintf("models:\n  %s:\n    repo: %s\n    enclaves: [%q]\n    overload: {max_requests_waiting: 7, retry_after_minutes: 1}\n    measurements:\n      v9.9.9@unlisted: {rtmr1: short}\n", renewalTestModel, renewalTestRepo, existing.host)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := em.sync(); err != nil {
+		t.Fatalf("a runtime config with a measurements block did not sync: %v", err)
+	}
+	if model.Overload == nil || model.Overload.MaxRequestsWaiting != 7 {
+		t.Fatalf("the overload update of that config was not applied: %+v", model.Overload)
+	}
+	code, _, err = defaultReleaseVerifier.pinsFor(renewalTestRepo)
+	if err != nil || len(code) != 1 || !code[0].Equal(installed) {
+		t.Fatalf("runtime config changed the verifier pins: %+v err=%v", code, err)
 	}
 }

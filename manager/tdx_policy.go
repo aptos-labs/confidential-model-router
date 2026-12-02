@@ -43,6 +43,15 @@ var acceptedMrSeams = [][]byte{
 	{0xed, 0xdf, 0xa0, 0xc1, 0x75, 0x0b, 0x39, 0xba, 0x6c, 0x9b, 0x03, 0x9c, 0x57, 0x9a, 0x50, 0x39, 0xba, 0xea, 0x30, 0x7f, 0x82, 0x90, 0xfc, 0x5e, 0x36, 0x36, 0xd7, 0x0e, 0x60, 0x01, 0x74, 0x9d, 0xc9, 0x5a, 0x36, 0x8b, 0x9d, 0x8a, 0x9c, 0x50, 0xc8, 0x4d, 0x1c, 0x22, 0xb5, 0x64, 0x2d, 0x3c},
 }
 
+// minTcbEvaluationDataNumber is the lowest edition of Intel's TCB Info and QE
+// Identity that the router accepts from a backend. The backend chooses which
+// Intel-signed collateral the router replays, and an older edition can rate a
+// platform as up to date that a later edition does not. All production
+// backends served edition 20 on 2026-11-30. Raise this number in the release
+// after Intel publishes a new edition and every backend serves it. A number
+// above what a backend serves makes the router refuse that backend.
+const minTcbEvaluationDataNumber = 20
+
 var intelQeVendorID = []byte{0x93, 0x9a, 0x72, 0x33, 0xf7, 0x9c, 0x4c, 0xa9, 0x94, 0x0a, 0x0d, 0xb3, 0x95, 0x7f, 0x06, 0x07}
 
 // verifyCapturedTdxPolicy checks the key-bearing v2 quote and the v3 quote
@@ -70,10 +79,10 @@ func verifyCapturedTdxPolicy(v2Body string, v3Document []byte, now time.Time) er
 		Now:              now,
 		Getter:           capturedCollateral{responses: responses},
 	}
-	if err := verify.TdxQuote(v2Quote, options); err != nil {
+	if err := recoverPanic(func() error { return verify.TdxQuote(v2Quote, options) }); err != nil {
 		return fmt.Errorf("verifying v2 quote against collateral: %w", err)
 	}
-	if err := verify.TdxQuote(v3Quote, options); err != nil {
+	if err := recoverPanic(func() error { return verify.TdxQuote(v3Quote, options) }); err != nil {
 		return fmt.Errorf("verifying TDX collateral: %w", err)
 	}
 	if err := applyTdxModulePolicy(v3Quote); err != nil {
@@ -151,7 +160,14 @@ func sameTdxPlatform(v2Quote, v3Quote *pb.QuoteV4) error {
 	return nil
 }
 
-func quoteFromV2Body(body string) (*pb.QuoteV4, error) {
+// maxQuoteBytes bounds the expanded TDX quote of a tdx-guest/v2 document. A
+// real quote is about 5 KiB.
+const maxQuoteBytes = 64 << 10
+
+// decompressQuote expands the gzip body of a tdx-guest/v2 document. The backend
+// supplies the body, and a small gzip stream can expand to gigabytes. The read
+// stops just above maxQuoteBytes, and a larger quote is an error: it is not cut.
+func decompressQuote(body string) ([]byte, error) {
 	compressed, err := base64.StdEncoding.DecodeString(body)
 	if err != nil {
 		return nil, err
@@ -161,7 +177,18 @@ func quoteFromV2Body(body string) (*pb.QuoteV4, error) {
 		return nil, err
 	}
 	defer reader.Close()
-	raw, err := io.ReadAll(io.LimitReader(reader, maxAttestationDocBytes))
+	raw, err := io.ReadAll(io.LimitReader(reader, maxQuoteBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxQuoteBytes {
+		return nil, fmt.Errorf("quote expands to more than %d bytes", maxQuoteBytes)
+	}
+	return raw, nil
+}
+
+func quoteFromV2Body(body string) (*pb.QuoteV4, error) {
+	raw, err := decompressQuote(body)
 	if err != nil {
 		return nil, err
 	}
@@ -225,8 +252,11 @@ func quoteFromV3Document(raw []byte) (*pb.QuoteV4, []capturedResponse, error) {
 }
 
 func quoteV4(raw []byte) (*pb.QuoteV4, error) {
-	parsed, err := abi.QuoteToProto(raw)
-	if err != nil {
+	var parsed any
+	if err := recoverPanic(func() (err error) {
+		parsed, err = abi.QuoteToProto(raw)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	quote, ok := parsed.(*pb.QuoteV4)
@@ -234,6 +264,18 @@ func quoteV4(raw []byte) (*pb.QuoteV4, error) {
 		return nil, fmt.Errorf("quote type %T", parsed)
 	}
 	return quote, nil
+}
+
+// recoverPanic runs a go-tdx-guest call on backend-supplied bytes and reports
+// a panic as an error. The library reads a quote at fixed offsets and does not
+// check every length field, so some short or inconsistent quotes make it panic.
+func recoverPanic(call func() error) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("go-tdx-guest panicked: %v", recovered)
+		}
+	}()
+	return call()
 }
 
 // capturedCollateral answers go-tdx-guest's Intel PCS requests from the
@@ -258,9 +300,93 @@ func (c capturedCollateral) Get(rawURL string) (map[string][]string, []byte, err
 		if err != nil {
 			return nil, nil, fmt.Errorf("decoding captured response for %s: %w", rawURL, err)
 		}
+		if err := checkSignedCollateralBody(requested.Path, body); err != nil {
+			return nil, nil, fmt.Errorf("captured response for %s: %w", rawURL, err)
+		}
 		return response.Headers, body, nil
 	}
 	return nil, nil, fmt.Errorf("attestation collateral has no response for %s", rawURL)
+}
+
+// checkSignedCollateralBody requires a TCB Info or QE Identity response to have
+// exactly the shape that Intel's PCS serves: {"<signed member>": ..., "signature": ...}.
+// The backend supplies these bodies. go-tdx-guest v0.3.1 verifies Intel's
+// signature over the signed member, and then reads the values that it evaluates
+// with a decoder that also matches a member whose name differs only in case.
+// An extra member such as "TCBINFO" would replace the signed values with
+// unsigned ones. Member names are compared exactly, and each may occur once.
+//
+// The signed member must also carry a tcbEvaluationDataNumber of at least
+// minTcbEvaluationDataNumber. The library verifies Intel's signature over the
+// same bytes afterwards, so the number that is checked here is the signed one.
+func checkSignedCollateralBody(path string, body []byte) error {
+	var signed string
+	switch {
+	case strings.HasSuffix(path, "/tcb"):
+		signed = "tcbInfo"
+	case strings.HasSuffix(path, "/qe/identity"):
+		signed = "enclaveIdentity"
+	default:
+		// CRLs and certificates are not JSON. Their own signatures cover them whole.
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	opening, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("parsing %s response: %w", signed, err)
+	}
+	if delimiter, ok := opening.(json.Delim); !ok || delimiter != '{' {
+		return fmt.Errorf("%s response is not a JSON object", signed)
+	}
+	seen := map[string]bool{}
+	var signedValue json.RawMessage
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return fmt.Errorf("parsing %s response: %w", signed, err)
+		}
+		name, ok := token.(string)
+		if !ok {
+			return fmt.Errorf("%s response has a member name that is not a string", signed)
+		}
+		// A member name is backend-supplied text of any length: print a prefix only.
+		if name != signed && name != "signature" {
+			return fmt.Errorf("%s response has the unexpected member %.64q", signed, name)
+		}
+		if seen[name] {
+			return fmt.Errorf("%s response repeats the member %.64q", signed, name)
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return fmt.Errorf("parsing %s response member %.64q: %w", signed, name, err)
+		}
+		if name == signed {
+			signedValue = value
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("parsing %s response: %w", signed, err)
+	}
+	if !seen[signed] || !seen["signature"] {
+		return fmt.Errorf("%s response must contain the %q and \"signature\" members", signed, signed)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s response has data after the JSON object", signed)
+	}
+	var edition struct {
+		Number *int `json:"tcbEvaluationDataNumber"`
+	}
+	if err := json.Unmarshal(signedValue, &edition); err != nil {
+		return fmt.Errorf("parsing %s: %w", signed, err)
+	}
+	if edition.Number == nil {
+		return fmt.Errorf("%s has no tcbEvaluationDataNumber", signed)
+	}
+	if *edition.Number < minTcbEvaluationDataNumber {
+		return fmt.Errorf("%s has tcbEvaluationDataNumber %d, below the minimum %d", signed, *edition.Number, minTcbEvaluationDataNumber)
+	}
+	return nil
 }
 
 func collateralURLMatches(requested, captured *url.URL) bool {
