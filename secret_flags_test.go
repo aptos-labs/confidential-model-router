@@ -5,8 +5,14 @@ import (
 	"flag"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v2"
+
+	"github.com/tinfoilsh/confidential-model-router/cacheroute"
+	"github.com/tinfoilsh/confidential-model-router/config"
 )
 
 // secretEnvFlags maps each secret flag to the env var it falls back to.
@@ -45,6 +51,41 @@ func TestSecretFlagDefaultsOmitEnv(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("child: %v\n%s", err, strings.ReplaceAll(string(out), secretFlagCanary, "<canary>"))
 	}
+}
+
+// The image config enforces cache routing, so the router does not start
+// without CACHE_ROUTE_SECRET. The release manifest must pass that secret to
+// the router container.
+func TestReleaseManifestDeclaresTheCacheRouteSecret(t *testing.T) {
+	cfg, err := config.FromBytes(configFile)
+	if err != nil {
+		t.Fatalf("embedded config is invalid: %v", err)
+	}
+	cacheroute.SetSecret("")
+	t.Cleanup(func() { cacheroute.SetSecret("") })
+	if err := cacheroute.ValidateSecret(cfg); err == nil {
+		t.Skip("the image config does not enforce cache routing")
+	}
+
+	manifestBytes, err := os.ReadFile("tinfoil-config.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Containers []struct {
+			Name    string   `yaml:"name"`
+			Secrets []string `yaml:"secrets"`
+		} `yaml:"containers"`
+	}
+	if err := yaml.Unmarshal(manifestBytes, &manifest); err != nil {
+		t.Fatalf("release manifest is invalid: %v", err)
+	}
+	for _, container := range manifest.Containers {
+		if container.Name == "router" && slices.Contains(container.Secrets, "CACHE_ROUTE_SECRET") {
+			return
+		}
+	}
+	t.Fatal("the router release manifest does not declare CACHE_ROUTE_SECRET")
 }
 
 func TestSecretFlagOrEnv(t *testing.T) {

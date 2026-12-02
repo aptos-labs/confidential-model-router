@@ -491,7 +491,10 @@ func resolveAutoModel(catalog autoRouteCatalog, header http.Header, path string,
 		return "", manager.ErrModelUnavailable.WithMessage(manager.ErrMsgModelUnavailable, "auto")
 	}
 
-	autoroute.ApplyEffort(body, path, chosen)
+	if err := autoroute.ApplyEffort(body, path, chosen); err != nil {
+		log.WithError(err).WithField("model", chosen.Model.Name).Warn("auto routing: the reasoning fragment of the model is refused")
+		return "", manager.ErrModelUnavailable.WithMessage(manager.ErrMsgModelUnavailable, "auto")
+	}
 	body["model"] = chosen.Model.Name
 	manager.AutoRouteDecisionsTotal.WithLabelValues(chosen.Model.Name, chosen.Effort).Inc()
 	log.WithFields(log.Fields{

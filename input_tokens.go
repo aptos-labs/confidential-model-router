@@ -22,8 +22,6 @@ var tokenizeChatFields = []string{
 	"add_special_tokens",
 	"chat_template",
 	"chat_template_kwargs",
-	"mm_processor_kwargs",
-	"media_io_kwargs",
 }
 
 var unsupportedResponsesCountFields = []string{

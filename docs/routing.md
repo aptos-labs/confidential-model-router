@@ -29,6 +29,14 @@ Cache affinity wins within the selected pool and tier, subject to
 `cache_route.max_inflight_delta`. Public callers use shared hosts only.
 Without reservations, all hosts form one pool.
 
+`cache_route.mode: enforced` needs the router secret `CACHE_ROUTE_SECRET`:
+32 bytes or more, and the same value on each router replica. Without it,
+the router does not start, and it refuses a refreshed runtime config that
+enforces cache routing. Shadow mode needs no secret. The secret keys each
+routing key, so the first start with a secret, or a new secret, moves the
+cache affinity of every key one time. Supply the secret before the first
+start of a release that enforces cache routing.
+
 `soft_max_requests_running` is a soft preference, never a rejection threshold.
 For example, public running/waiting limits of **8/14** and reserved limits
 of **4/14** make a shared host with four running requests and no queue tier 0

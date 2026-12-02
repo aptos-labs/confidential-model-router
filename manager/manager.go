@@ -694,6 +694,9 @@ func NewEnclaveManager(configFile []byte, controlPlaneURL string, usageReporterI
 		return nil, err
 	}
 
+	if err := cacheroute.ValidateSecret(cfg); err != nil {
+		return nil, err
+	}
 	if err := applyBackendPins(cfg); err != nil {
 		return nil, err
 	}
@@ -783,6 +786,11 @@ func (em *EnclaveManager) sync() error {
 	ctx, cancel := context.WithTimeout(context.Background(), runtimeConfigTimeout)
 	defer cancel()
 	config, configErr := config.LoadContext(ctx, em.updateConfigURL, false)
+	if configErr == nil {
+		if err := cacheroute.ValidateSecret(config); err != nil {
+			configErr = fmt.Errorf("runtime config refused: %w", err)
+		}
+	}
 	if configErr == nil {
 		em.refreshModelMetadata()
 		if len(config.HardwareMeasurements) > 0 && !sameReleaseList(em.hardwarePins, config.HardwareMeasurements) {

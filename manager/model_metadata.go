@@ -134,6 +134,20 @@ func validIntelligence(scores map[string]int) bool {
 	return true
 }
 
+// autoRouteEntry returns what auto routing can use from one published model.
+// The catalog is the only source of reasoning fragments for a request, so a
+// model whose scores or fragments fail the check gets no entry.
+func autoRouteEntry(id string, scores map[string]int, reasoning *autoroute.Reasoning) (ModelIntelligence, bool) {
+	if !validIntelligence(scores) {
+		return ModelIntelligence{}, false
+	}
+	if err := autoroute.ValidateReasoning(scores, reasoning); err != nil {
+		log.Warnf("auto routing ignores the model %.64q: %v", id, err)
+		return ModelIntelligence{}, false
+	}
+	return ModelIntelligence{Scores: scores, Reasoning: reasoning}, true
+}
+
 // refreshModelMetadata updates the model pricing and sticky multimodal cache
 // in the background. Best-effort: failures leave both caches as-is.
 func (em *EnclaveManager) refreshModelMetadata() {
@@ -178,8 +192,8 @@ func (em *EnclaveManager) refreshModelMetadata() {
 			if e.ID == "" || (e.Type != "" && e.Type != "chat") {
 				continue
 			}
-			if validIntelligence(e.Intelligence) {
-				intelligence[e.ID] = ModelIntelligence{Scores: e.Intelligence, Reasoning: e.ReasoningParams}
+			if entry, ok := autoRouteEntry(e.ID, e.Intelligence, e.ReasoningParams); ok {
+				intelligence[e.ID] = entry
 			}
 			if e.Multimodal {
 				em.multimodalModels.Store(e.ID, struct{}{})
