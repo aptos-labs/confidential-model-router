@@ -719,8 +719,15 @@ func newRouterHandler(em *manager.EnclaveManager, routeContextClient *routeConte
 
 		if isInputTokensPath(r.URL.Path) {
 			dispatch := func(ctx context.Context, modelName, path string, body []byte, headers http.Header) (*http.Response, error) {
-				if _, found := em.GetModel(modelName); !found {
+				model, found := em.GetModel(modelName)
+				if !found {
 					return nil, manager.ErrModelNotFound.WithMessage(manager.ErrMsgModelNotFound, modelName)
+				}
+				// A model that refuses structured output counts input
+				// tokens only for the routes that serve it.
+				if model.RefusesStructuredOutput() && !structuredOutputPaths[inputTokensCompletionPath(r.URL.Path)] {
+					manager.StructuredOutputRefusalsTotal.WithLabelValues(modelName, "route").Inc()
+					return nil, manager.ErrInvalidRequest.WithStatus(http.StatusNotFound).WithMessage(manager.ErrMsgModelRouteUnsupported, modelName)
 				}
 				caller, err := resolveCaller(modelName)
 				if err != nil {
