@@ -127,9 +127,9 @@ For these models the router also removes `strict` from the `function` of each to
 still works, but the argument schema is not enforced. `router_tool_strict_stripped_total{model}`
 counts the requests that had a `strict` other than `false` or `null`.
 
-These models are served on `/v1/chat/completions` and `/v1/completions` only, and their input tokens
-are counted on `/v1/chat/completions/input_tokens` only. Any other route answers 404, and the refusal
-counter records it with `param="route"`.
+In `aptos.9`, the public API serves GLM inference only on `/v1/chat/completions` and `/v1/completions`.
+Requests to `/v1/chat/completions/input_tokens` and `/v1/responses/input_tokens` both return HTTP 404
+at the public endpoint.
 
 The setting is read from the image's config only. A runtime config cannot change it.
 
