@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	log "github.com/sirupsen/logrus"
 
@@ -35,6 +37,14 @@ type Event struct {
 	CustomerRequests int64  `json:"customer_requests"`
 }
 
+const (
+	// The control plane stores a longer request ID as absent.
+	maxReportedRequestIDBytes = 256
+	// Keep a batch of the largest events the control plane accepts below its
+	// 2 MiB delivery limit, including JSON encoding expansion.
+	maxReportedBatchEvents = 200
+)
+
 // Collector ships billing events to the control plane via the usage reporter.
 type Collector struct {
 	reporter *usageclient.ReporterClient
@@ -53,9 +63,10 @@ func NewCollector(controlPlaneURL, reporterID, reporterSecret string) *Collector
 
 	c := &Collector{
 		reporter: usageclient.New(usageclient.Config{
-			Endpoint:   endpoint,
-			ReporterID: reporterID,
-			Secret:     reporterSecret,
+			Endpoint:     endpoint,
+			ReporterID:   reporterID,
+			Secret:       reporterSecret,
+			MaxBatchSize: maxReportedBatchEvents,
 		}),
 	}
 	return c
@@ -64,6 +75,7 @@ func NewCollector(controlPlaneURL, reporterID, reporterSecret string) *Collector
 // AddEvent forwards a billing event to the usage reporter and writes a log
 // line, without the API key, for local observability.
 func (c *Collector) AddEvent(event Event) {
+	event.RequestID = reportableRequestID(event.RequestID)
 	eventJSON, err := json.Marshal(event)
 	if err != nil {
 		log.WithError(err).Error("Failed to marshal billing event")
@@ -116,6 +128,16 @@ func (c *Collector) AddEvent(event Event) {
 		"type": "billing_event",
 		"data": string(eventJSON),
 	}).Info("Billing event collected")
+}
+
+// reportableRequestID returns id, or "" if the control plane would not store
+// it as sent: an empty, overlong, control-character or invalid UTF-8 ID.
+func reportableRequestID(id string) string {
+	if len(id) > maxReportedRequestIDBytes || !utf8.ValidString(id) ||
+		strings.ContainsFunc(id, unicode.IsControl) {
+		return ""
+	}
+	return id
 }
 
 // Stop gracefully shuts down the collector
