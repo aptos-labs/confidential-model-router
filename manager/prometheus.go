@@ -184,6 +184,16 @@ var (
 		[]string{"model"},
 	)
 
+	// RequestBodyRejectionsTotal counts the requests refused by the request
+	// body budget ("budget") or by the cap on JSON values ("json_values").
+	RequestBodyRejectionsTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "router_request_body_rejections_total",
+			Help: "Requests refused because the request body budget was full or the body had too many JSON values, by reason",
+		},
+		[]string{"reason"},
+	)
+
 	// AutoRouteDecisionsTotal tracks which model and effort model "auto" resolved to
 	AutoRouteDecisionsTotal = promauto.NewCounterVec(
 		prometheus.CounterOpts{
