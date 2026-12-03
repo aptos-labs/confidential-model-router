@@ -12,12 +12,14 @@ hardware_measurements:
 models:
   glm-5.3:
     repo: aptos-labs/confidential-glm-5-3-prod
-    # aptos-labs/confidential-glm-5-3-prod v0.0.19, which every host runs. Pin
-    # the next release next to it before a host moves, and drop this one after.
+    # aptos-labs/confidential-glm-5-3-prod v0.0.19, which every host runs, and
+    # v0.0.20 (guest image 0.14.19), which each host moves to. Drop v0.0.19
+    # after the last host has moved and its rollback window has ended.
     # Older ATC-allowed tags are not accepted until their artifact digests are
     # pinned here.
     releases:
       - v0.0.19@8ef040162fbccecf54a7ad2c7602908b9f8535fa307cc092ea7a03bcd84cf2d5
+      - v0.0.20@9ed9e03c19e3c04689a6bace9b2759db342f04e9b0970de8b3ca5f1f1487b5fb
     # The measurements of a guest of each release. RTMR1 and RTMR2 are the
     # values that the signed release statement must carry
     # (predicate.tdx_measurement in
@@ -33,6 +35,16 @@ models:
         rtmr2: 8781b531d0a5df797aa90e7d174586d645fdd14ccdc3f2098cbf8f38c68e7b8052cdf8fb366a73a16a1208d07123d2c7
         platforms:
           # Catalog entry large_1d_v011.
+          - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
+            rtmr0: 75269d07eba2075bbe1bc10448a68e45ff2475b71c78297d4c0f9fc83df241babab9928c6ceb5d198dc7cb754dc48014
+      v0.0.20@9ed9e03c19e3c04689a6bace9b2759db342f04e9b0970de8b3ca5f1f1487b5fb:
+        rtmr1: 758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99
+        rtmr2: ab3a4fe7d9551acd254d2286fedaca65ea4d5f9fdf5a35df824a6e0f95d5c2eb693e8c88f86dd66e910b05753d96d595
+        platforms:
+          # Catalog entry large_1d_v011: the pair of the v0.0.19 guest. The
+          # release keeps the firmware and the VM shape. No v0.0.20 guest had
+          # run when this pair was pinned, so the first boot of a v0.0.20
+          # guest must verify against this file before the host takes traffic.
           - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
             rtmr0: 75269d07eba2075bbe1bc10448a68e45ff2475b71c78297d4c0f9fc83df241babab9928c6ceb5d198dc7cb754dc48014
     backend_auth_env: GLM_BACKEND_API_KEY
@@ -57,16 +69,27 @@ models:
 
   kimi-k3-1-pro:
     repo: aptos-labs/confidential-kimi-k3-1-pro-prod
-    # aptos-labs/confidential-kimi-k3-1-pro-prod v0.0.1 on the 8x B300 host.
+    # aptos-labs/confidential-kimi-k3-1-pro-prod on the 8x B300 host: v0.0.1,
+    # which the host runs, and v0.0.2 (guest image 0.14.19), which it moves
+    # to. Drop v0.0.1 after the move and its rollback window.
     # The host boots Intel TDX module 2.0.20 (see acceptedMrSeams).
     releases:
       - v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6
+      - v0.0.2@fec63de42eee647bcb1907d713aef482d20155548f5132d77a5c72515abb8b33
     measurements:
       v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6:
         rtmr1: a787299fe2e84295a406dde367abac5b40128c1e13aa81dfde4a5c2e39682e45cde7bb84cefc7f33f25ac645fc265030
         rtmr2: 37b3770ad9bce6d41815917b65e960f9d6572ea0c3b91fd70c9b51da871b48d4e9bbd3d44c3e104323cfa1e13ec7c07e
         platforms:
           # Catalog entry extra_large_2d_b300_5disk_v011.
+          - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
+            rtmr0: 2194f14f56de0394b7f89bdc90c03972adf7d3808ddde6cd399e04cc5720ea978e14cf956379d6cad892a8349410e9d4
+      v0.0.2@fec63de42eee647bcb1907d713aef482d20155548f5132d77a5c72515abb8b33:
+        rtmr1: 758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99
+        rtmr2: a61a1e588abf32523f917ddb3cdd55a3c684ea802eb65ffcd80c90a27c9462d5d0fbe2b7ae34a4d5cd34edbc090bbf4d
+        platforms:
+          # Catalog entry extra_large_2d_b300_5disk_v011, read from a v0.0.2
+          # guest on the host.
           - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
             rtmr0: 2194f14f56de0394b7f89bdc90c03972adf7d3808ddde6cd399e04cc5720ea978e14cf956379d6cad892a8349410e9d4
     backend_auth_env: KIMI_BACKEND_API_KEY
