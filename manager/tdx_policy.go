@@ -30,6 +30,10 @@ const (
 	attestationNonceSize = 32
 )
 
+// Bounds the nonce fetch alone. A guest builds this document per request, so
+// it takes longer than the plain document. Var for tests.
+var attestationV3Timeout = 30 * time.Second
+
 // Measurements (MRSEAM) of the Intel TDX module releases the router accepts.
 // A host that boots a module outside this list is rejected until the list is
 // updated.
@@ -420,7 +424,7 @@ func fetchAttestationV3(ctx context.Context, host string) ([]byte, error) {
 	query := target.Query()
 	query.Set("nonce", hex.EncodeToString(nonce))
 	target.RawQuery = query.Encode()
-	body, err := getAttestation(ctx, target)
+	body, err := getAttestation(ctx, target, attestationV3Timeout)
 	if err != nil {
 		return nil, err
 	}

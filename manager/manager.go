@@ -278,7 +278,7 @@ func (em *EnclaveManager) UsageContextSecret() string {
 	return em.usageContextSecret
 }
 
-// Bound network steps of enclave verification. Var for tests
+// Bounds the TLS probe and the plain attestation fetch. Var for tests
 var enclaveVerifyTimeout = 10 * time.Second
 
 // The TLS probe is bounded independently of attestation verification.
