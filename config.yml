@@ -69,27 +69,28 @@ models:
 
   kimi-k3-1-pro:
     repo: aptos-labs/confidential-kimi-k3-1-pro-prod
-    # aptos-labs/confidential-kimi-k3-1-pro-prod on the 8x B300 host: v0.0.1,
-    # which the host runs, and v0.0.2 (guest image 0.14.19), which it moves
-    # to. Drop v0.0.1 after the move and its rollback window.
+    # aptos-labs/confidential-kimi-k3-1-pro-prod on the 8x B300 host: v0.0.2,
+    # which the host runs, and v0.0.3 (vLLM 0.35 image), which it moves to.
+    # Drop v0.0.2 after the move and its rollback window.
     # The host boots Intel TDX module 2.0.20 (see acceptedMrSeams).
     releases:
-      - v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6
       - v0.0.2@fec63de42eee647bcb1907d713aef482d20155548f5132d77a5c72515abb8b33
+      - v0.0.3@6e0f220157156436fc5f08a06059a5f4f768e09a0e7d1b70c0c922a38385ed7a
     measurements:
-      v0.0.1@df4b35afb63cf0d529666ea392401ffdeb4b1c90342c4e0deb16e00b2f94ffc6:
-        rtmr1: a787299fe2e84295a406dde367abac5b40128c1e13aa81dfde4a5c2e39682e45cde7bb84cefc7f33f25ac645fc265030
-        rtmr2: 37b3770ad9bce6d41815917b65e960f9d6572ea0c3b91fd70c9b51da871b48d4e9bbd3d44c3e104323cfa1e13ec7c07e
-        platforms:
-          # Catalog entry extra_large_2d_b300_5disk_v011.
-          - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
-            rtmr0: 2194f14f56de0394b7f89bdc90c03972adf7d3808ddde6cd399e04cc5720ea978e14cf956379d6cad892a8349410e9d4
       v0.0.2@fec63de42eee647bcb1907d713aef482d20155548f5132d77a5c72515abb8b33:
         rtmr1: 758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99
         rtmr2: a61a1e588abf32523f917ddb3cdd55a3c684ea802eb65ffcd80c90a27c9462d5d0fbe2b7ae34a4d5cd34edbc090bbf4d
         platforms:
           # Catalog entry extra_large_2d_b300_5disk_v011, read from a v0.0.2
           # guest on the host.
+          - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
+            rtmr0: 2194f14f56de0394b7f89bdc90c03972adf7d3808ddde6cd399e04cc5720ea978e14cf956379d6cad892a8349410e9d4
+      v0.0.3@6e0f220157156436fc5f08a06059a5f4f768e09a0e7d1b70c0c922a38385ed7a:
+        rtmr1: 758adac43a82a5f3146342660caefea0a7714414dd9055c4a56d1502273d85bbad86d625096a206c9335c23d05df3f99
+        rtmr2: 9b42085e17b83e38d01326904ecd52cc8b1853f5f985ae044cc42472fb947c2766f56a48cfc6255a550b28b1b674afc9
+        platforms:
+          # The v0.0.2 pair: v0.0.3 keeps the guest image and the VM shape. No
+          # v0.0.3 guest had run when this pair was pinned.
           - mrtd: 7357a10d2e2724dffe68813e3cc4cfcde6814d749f2fb62e3953e54f6e0b50a219786afe2cd478f684b52c61837e1114
             rtmr0: 2194f14f56de0394b7f89bdc90c03972adf7d3808ddde6cd399e04cc5720ea978e14cf956379d6cad892a8349410e9d4
     backend_auth_env: KIMI_BACKEND_API_KEY
