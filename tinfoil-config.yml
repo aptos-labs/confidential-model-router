@@ -21,7 +21,7 @@ networks:
 
 containers:
   - name: router
-    image: "ghcr.io/aptos-labs/confidential-model-router@sha256:0000000000000000000000000000000000000000000000000000000000000000" # placeholder - populated during release
+    image: "ghcr.io/aptos-labs/confidential-model-router@sha256:eb3d7bcf637074782547d92d01921383f6d7bed29d0308ccf377e7eaa083ea1d" # v0.0.175-aptos.11
     ipc: private
     restart: always
     networks: [router-egress]
