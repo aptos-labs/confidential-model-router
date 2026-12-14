@@ -332,7 +332,7 @@ func (r *releaseVerifier) checkTdxPolicy(doc *legacyattestation.Document, v3 []b
 // fetchAttestationDocument disables connection reuse so backends that share an
 // address cannot be served over a pooled connection negotiated for another SNI.
 func fetchAttestationDocument(ctx context.Context, host string) (*legacyattestation.Document, error) {
-	body, err := getAttestation(ctx, url.URL{Scheme: "https", Host: host, Path: "/.well-known/tinfoil-attestation"})
+	body, err := getAttestation(ctx, url.URL{Scheme: "https", Host: host, Path: "/.well-known/tinfoil-attestation"}, enclaveVerifyTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +343,7 @@ func fetchAttestationDocument(ctx context.Context, host string) (*legacyattestat
 	return &doc, nil
 }
 
-func getAttestation(ctx context.Context, target url.URL) ([]byte, error) {
+func getAttestation(ctx context.Context, target url.URL, timeout time.Duration) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return nil, err
@@ -354,7 +354,7 @@ func getAttestation(ctx context.Context, target url.URL) ([]byte, error) {
 	}
 	transport = transport.Clone()
 	transport.DisableKeepAlives = true
-	client := &http.Client{Timeout: enclaveVerifyTimeout, Transport: transport}
+	client := &http.Client{Timeout: timeout, Transport: transport}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
